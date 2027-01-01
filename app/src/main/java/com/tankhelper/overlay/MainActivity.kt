@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etMaxRange: EditText
     private lateinit var etWindFactor: EditText
     private lateinit var etUnitsWidth: EditText
+    private lateinit var etNickname: EditText
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -65,12 +66,12 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val title = TextView(this).apply {
-            text = "弹道悬浮尺 v1.2"
+            text = "弹道悬浮尺 v1.3"
             textSize = 24f
             paint.isFakeBoldText = true
         }
         val subtitle = TextView(this).apply {
-            text = "专为《坦克大决战》优化 · 支持横屏全屏标点 + 自动识别风速与风向\n（本地离线识别，不读取游戏内存、不上传任何画面）"
+            text = "专为《坦克大决战》优化 · 自动识别风速风向 + 中文昵称自动锁定我方坦克\n（本地离线识别，不读取游戏内存、不上传任何画面）"
             textSize = 13f
             setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(4), 0, dp(16))
@@ -166,6 +167,18 @@ class MainActivity : AppCompatActivity() {
             return et
         }
 
+        val nickLabel = TextView(this).apply {
+            text = "我的游戏昵称（用于自动识别并锁定我方坦克）"
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        etNickname = EditText(this).apply {
+            setText(prefs.getString(OverlayService.KEY_NICKNAME, "你这瓜保甜吗"))
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        root.addView(nickLabel)
+        root.addView(etNickname)
+
         etMaxRange = addField("满力最大射程 (45° / 100力 / 无风)", prefs.getFloat(OverlayService.KEY_MAX_RANGE, 100f))
         etWindFactor = addField("风力影响系数 (k_w，越大风偏越强)", prefs.getFloat(OverlayService.KEY_WIND_FACTOR, 0.035f))
         etUnitsWidth = addField("一屏宽度对应格数（用于像素换算距离）", prefs.getFloat(OverlayService.KEY_UNITS_PER_WIDTH, 100f))
@@ -219,10 +232,12 @@ class MainActivity : AppCompatActivity() {
         val maxRange = etMaxRange.text.toString().toFloatOrNull()?.coerceIn(40f, 300f) ?: 100f
         val windFactor = etWindFactor.text.toString().toFloatOrNull()?.coerceIn(0.005f, 0.2f) ?: 0.035f
         val unitsWidth = etUnitsWidth.text.toString().toFloatOrNull()?.coerceIn(20f, 300f) ?: 100f
+        val nickname = etNickname.text.toString().trim().ifEmpty { "你这瓜保甜吗" }
         prefs.edit()
             .putFloat(OverlayService.KEY_MAX_RANGE, maxRange)
             .putFloat(OverlayService.KEY_WIND_FACTOR, windFactor)
             .putFloat(OverlayService.KEY_UNITS_PER_WIDTH, unitsWidth)
+            .putString(OverlayService.KEY_NICKNAME, nickname)
             .apply()
     }
 }

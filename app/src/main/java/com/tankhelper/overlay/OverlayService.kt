@@ -40,6 +40,7 @@ class OverlayService : Service() {
         const val KEY_MAX_RANGE = "max_range"
         const val KEY_WIND_FACTOR = "wind_factor"
         const val KEY_UNITS_PER_WIDTH = "units_per_width"
+        const val KEY_NICKNAME = "player_nickname"
         private const val CHANNEL_ID = "tank_overlay_channel"
         private const val NOTIF_ID = 1001
     }
@@ -57,6 +58,25 @@ class OverlayService : Service() {
 
     private var windDetector: WindDetector? = null
     private var autoWindStatus = "手动"
+    private var autoTrackTank = true
+    private var tankTrackStatus = ""
+    private var playerNickname = "你这瓜保甜吗"
+    private val watchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            val prevW = screenW
+            val prevH = screenH
+            updateScreenSize()
+            if (prevW != screenW || prevH != screenH) {
+                windDetector?.updateSize(screenW, screenH, densityDpi)
+                recalculateAndDraw()
+            } else if (windDetector?.isActive == true) {
+                // Ensure VirtualDisplay is sized to current display even if orientation changed before start
+                windDetector?.updateSize(screenW, screenH, densityDpi)
+            }
+            watchdogHandler.postDelayed(this, 1000L)
+        }
+    }
 
     // UI references
     private lateinit var headerTitle: TextView
@@ -68,6 +88,7 @@ class OverlayService : Service() {
     private lateinit var powerSeek: SeekBar
     private lateinit var btnMode: Button
     private lateinit var btnLockPins: Button
+    private lateinit var btnAutoTank: Button
 
     // Overlay state
     private var solveMode = true // true = inverse solve power from pins; false = forward predict
@@ -99,15 +120,37 @@ class OverlayService : Service() {
         setupPinsOverlay()
         setupControlPanel()
 
-        windDetector = WindDetector(this) { signedWind, status ->
-            autoWindStatus = status
-            if (signedWind != null) {
-                windScreen = signedWind.coerceIn(-15.0, 15.0)
-                windSeek.progress = (windScreen.coerceIn(-10.0, 10.0) * 10.0 + 100.0).roundToInt()
+        windDetector = WindDetector(
+            context = this,
+            onWindDetected = { signedWind, status ->
+                autoWindStatus = status
+                if (signedWind != null) {
+                    windScreen = signedWind.coerceIn(-15.0, 15.0)
+                    windSeek.progress = (windScreen.coerceIn(-10.0, 10.0) * 10.0 + 100.0).roundToInt()
+                }
+                recalculateAndDraw()
+            },
+            onTankDetected = { cx, cy, _ ->
+                if (!autoTrackTank) return@WindDetector
+                updateScreenSize()
+                val newX = (cx - pinSizePx / 2f).roundToInt().coerceIn(-pinSizePx / 2, screenW - pinSizePx / 2)
+                val newY = (cy - pinSizePx / 2f).roundToInt().coerceIn(-pinSizePx / 2, screenH - pinSizePx / 2)
+                if (abs(newX - tankPinLp.x) > 4 || abs(newY - tankPinLp.y) > 4) {
+                    tankPinLp.x = newX
+                    tankPinLp.y = newY
+                    try {
+                        if (tankPin.isAttachedToWindow) wm.updateViewLayout(tankPin, tankPinLp)
+                    } catch (_: Exception) {}
+                }
+                tankTrackStatus = "·已锁"
+                recalculateAndDraw()
             }
-            recalculateAndDraw()
+        ).apply {
+            targetNickname = playerNickname
+            autoTrackTank = this@OverlayService.autoTrackTank
         }
 
+        watchdogHandler.postDelayed(watchdogRunnable, 1000L)
         recalculateAndDraw()
     }
 
@@ -175,6 +218,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        watchdogHandler.removeCallbacks(watchdogRunnable)
         windDetector?.stop()
         safeRemove(canvasView)
         safeRemove(tankPin)
@@ -189,6 +233,8 @@ class OverlayService : Service() {
         maxRange = prefs.getFloat(KEY_MAX_RANGE, 100f).toDouble()
         windFactor = prefs.getFloat(KEY_WIND_FACTOR, 0.035f).toDouble()
         unitsPerScreenWidth = prefs.getFloat(KEY_UNITS_PER_WIDTH, 100f).toDouble()
+        playerNickname = prefs.getString(KEY_NICKNAME, "你这瓜保甜吗")?.trim().orEmpty().ifEmpty { "你这瓜保甜吗" }
+        windDetector?.targetNickname = playerNickname
     }
 
     /**
@@ -553,6 +599,24 @@ class OverlayService : Service() {
         actionRow.addView(btnClose, btnLp(0.62f))
         expandedBody.addView(actionRow)
 
+        val autoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(3), 0, 0)
+        }
+        btnAutoTank = makeChipButton("自锁我方:开", Color.parseColor("#FF059669")) {
+            autoTrackTank = !autoTrackTank
+            windDetector?.autoTrackTank = autoTrackTank
+            btnAutoTank.text = if (autoTrackTank) "自锁我方:开" else "自锁我方:关"
+            btnAutoTank.background = roundedBg(
+                Color.parseColor(if (autoTrackTank) "#FF059669" else "#44FFFFFF"),
+                6
+            )
+            if (!autoTrackTank) tankTrackStatus = ""
+            recalculateAndDraw()
+        }
+        autoRow.addView(btnAutoTank, btnLp(1f))
+        expandedBody.addView(autoRow)
+
         controlRoot.addView(expandedBody)
 
         controlLp = WindowManager.LayoutParams(
@@ -609,7 +673,7 @@ class OverlayService : Service() {
             windScreen > 0 -> "向右 → ${String.format("%.1f", windScreen)}"
             else -> "← 向左 ${String.format("%.1f", abs(windScreen))}"
         }
-        windLabel.text = "风速($autoWindStatus): $windDirText"
+        windLabel.text = "风速($autoWindStatus$tankTrackStatus): $windDirText"
         angleLabel.text = "仰角: ${angleDeg.roundToInt()}°"
         powerLabel.text = "力度: ${manualPower.roundToInt()}"
 
