@@ -11,8 +11,8 @@ android {
         applicationId = "com.tankhelper.overlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.0.0"
+        versionCode = 7
+        versionName = "3.0.0"
     }
 
     buildTypes {
@@ -38,4 +38,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    // Bundled Latin-only text recognition for crisp wind HUD digits (0, 0.3, 5.2, etc.)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
