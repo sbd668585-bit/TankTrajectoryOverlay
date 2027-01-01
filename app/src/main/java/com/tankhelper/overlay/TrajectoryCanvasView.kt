@@ -25,8 +25,16 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     var refShot: BallisticSolver.Shot? = null
     var recommendedPowerText: String = "--"
     var markersLocked: Boolean = false
+    var showWindRoiBox: Boolean = false
 
     private val density = resources.displayMetrics.density
+
+    private val roiBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#8822C55E")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 5f * density), 0f)
+    }
 
     private val mainLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF22D3EE") // Bright cyan stands out on dark & bright games
@@ -89,6 +97,19 @@ class TrajectoryCanvasView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+
+        // Subtle wind OCR scan region indicator (landscape only)
+        if (showWindRoiBox && width > height) {
+            canvas.drawRoundRect(
+                width * WindDetector.ROI_LEFT,
+                height * WindDetector.ROI_TOP,
+                width * WindDetector.ROI_RIGHT,
+                height * WindDetector.ROI_BOTTOM,
+                6f * density,
+                6f * density,
+                roiBoxPaint
+            )
+        }
 
         // Subtle baseline connecting tank and target
         canvas.drawLine(tankX, tankY, targetX, targetY, sightLinePaint)

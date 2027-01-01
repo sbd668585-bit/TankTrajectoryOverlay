@@ -1,10 +1,12 @@
 package com.tankhelper.overlay
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -25,6 +28,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etMaxRange: EditText
     private lateinit var etWindFactor: EditText
     private lateinit var etUnitsWidth: EditText
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            saveCalibration()
+            // Start overlay service first if not running, then promote with MediaProjection
+            val intent = Intent(this, OverlayService::class.java).apply {
+                action = OverlayService.ACTION_START_PROJECTION
+                putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(OverlayService.EXTRA_RESULT_DATA, result.data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            Toast.makeText(this, "已开启自动风速识别，请切换到《坦克大决战》", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(this, "未授予屏幕识别权限，将以手动风速模式运行", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,12 +65,12 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val title = TextView(this).apply {
-            text = "弹道悬浮尺"
+            text = "弹道悬浮尺 v1.1"
             textSize = 24f
             paint.isFakeBoldText = true
         }
         val subtitle = TextView(this).apply {
-            text = "适用于《坦克大作战》等抛物线炮战手游\n纯视觉悬浮标尺（不读取游戏内存、不注入进程）"
+            text = "专为《坦克大决战》优化 · 支持横屏全屏标点 + 自动识别风速与风向\n（本地离线识别，不读取游戏内存、不上传任何画面）"
             textSize = 13f
             setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(4), 0, dp(16))
@@ -75,18 +100,27 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnPerm)
 
-        val btnStart = Button(this).apply {
-            text = "2. 启动悬浮弹道尺"
+        val btnStartAuto = Button(this).apply {
+            text = "2. 启动悬浮尺 + 自动识别风速（推荐）"
             setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "请先授予「显示在其他应用上层」权限", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
+                if (!ensureOverlayAndNotif()) return@setOnClickListener
+                saveCalibration()
+                val baseIntent = Intent(this@MainActivity, OverlayService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(baseIntent)
+                } else {
+                    startService(baseIntent)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
-                }
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+            }
+        }
+        root.addView(btnStartAuto)
+
+        val btnStartManual = Button(this).apply {
+            text = "仅启动悬浮尺（手动风速）"
+            setOnClickListener {
+                if (!ensureOverlayAndNotif()) return@setOnClickListener
                 saveCalibration()
                 val intent = Intent(this@MainActivity, OverlayService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -97,7 +131,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "悬浮窗已启动，请切换到游戏", Toast.LENGTH_SHORT).show()
             }
         }
-        root.addView(btnStart)
+        root.addView(btnStartManual)
 
         val btnStop = Button(this).apply {
             text = "关闭悬浮窗"
@@ -110,7 +144,7 @@ class MainActivity : AppCompatActivity() {
 
         // Calibration section
         val calHeader = TextView(this).apply {
-            text = "物理参数校准（启动或重启悬浮窗时生效）"
+            text = "物理参数校准"
             textSize = 15f
             paint.isFakeBoldText = true
             setPadding(0, dp(20), 0, dp(6))
@@ -147,11 +181,10 @@ class MainActivity : AppCompatActivity() {
 
         val guide = TextView(this).apply {
             text = "\n使用步骤：\n" +
-                "1. 开启悬浮窗权限并启动悬浮弹道尺。\n" +
-                "2. 打开《坦克大作战》进入对局。\n" +
-                "3. 拖动蓝色「我方」标点到自己坦克炮口，拖动红色「敌方」标点到目标位置。\n" +
-                "4. 在悬浮面板输入当前风速和仰角，屏幕上会直接画出抛物线并显示建议力度。\n" +
-                "5. 点击「锁定标点」即可隐藏标点并实现全屏触控穿透，正常开炮。"
+                "1. 开启悬浮窗权限，点击「启动悬浮尺 + 自动识别风速」，系统弹出提示时选择「整个屏幕」并允许。\n" +
+                "2. 进入《坦克大决战》横屏对局，画面顶部 TIME 下方的风速区域会出现绿色虚线识别框，自动同步风速与风向。\n" +
+                "3. 现已修复横屏拖动限制，青色「我方」与红色「敌方」标点均可全屏任意拖动到屏幕最右侧。\n" +
+                "4. 点击「锁定标点」隐藏标点实现全屏触控穿透，正常开炮。"
             textSize = 13f
             setTextColor(Color.parseColor("#475569"))
             setPadding(0, dp(12), 0, 0)
@@ -159,6 +192,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(guide)
 
         setContentView(scroll)
+    }
+
+    private fun ensureOverlayAndNotif(): Boolean {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请先授予「显示在其他应用上层」权限", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+        }
+        return true
     }
 
     override fun onResume() {
