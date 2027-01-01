@@ -20,20 +20,20 @@ import kotlin.math.abs
 
 /**
  * Automatically reads the wind speed & direction from the top-center HUD of
- * 《坦克大决战》 using MediaProjection + on-device ML Kit OCR + arrow pixel analysis.
+ * 《坦克大决战》 using MediaProjection + dual-pass on-device ML Kit OCR + arrow pixel analysis.
  *
  * All processing happens locally on the phone. No screenshots are saved or uploaded.
  */
 class WindDetector(
     private val context: Context,
-    private val onWindDetected: (windSigned: Double, confidenceLabel: String) -> Unit
+    private val onWindDetected: (windSigned: Double?, statusLabel: String) -> Unit
 ) {
     companion object {
-        // Default normalized ROI for 《坦克大决战》 landscape wind bar ("5.5 >>" under TIME)
-        const val ROI_LEFT = 0.41f
+        // Normalized ROI for 《坦克大决战》 landscape wind bar ("<< 2" / "5.5 >>" below TIME)
+        const val ROI_LEFT = 0.42f
         const val ROI_TOP = 0.12f
-        const val ROI_RIGHT = 0.59f
-        const val ROI_BOTTOM = 0.24f
+        const val ROI_RIGHT = 0.58f
+        const val ROI_BOTTOM = 0.23f
 
         private val NUMBER_PATTERN: Pattern = Pattern.compile("(\\d+(?:[.,]\\d)?)")
     }
@@ -53,6 +53,7 @@ class WindDetector(
     private var processingFrame = false
     private var lastAnalyzeMs = 0L
     private var lastDirection = 1.0
+    private var frameCount = 0
 
     val isActive: Boolean get() = running && mediaProjection != null
 
@@ -64,18 +65,23 @@ class WindDetector(
             mediaProjection = mp
             mp.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
-                    mainHandler.post { stop() }
+                    mainHandler.post {
+                        stop()
+                        onWindDetected(null, "识别已停止")
+                    }
                 }
             }, mainHandler)
 
             captureW = width
             captureH = height
             densityDpi = dpi
+            frameCount = 0
             createVirtualDisplay(width, height, dpi)
             running = true
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             stop()
+            onWindDetected(null, "录屏异常")
             false
         }
     }
@@ -107,37 +113,44 @@ class WindDetector(
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader = reader
         reader.setOnImageAvailableListener({ ir ->
-            val image = try { ir.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+            val image = try { ir.acquireLatestImage() } catch (_: Exception) { null }
+                ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                // Only run OCR in landscape and at ~1.5 fps to keep battery/CPU super low
-                if (!running || processingFrame || width < height || now - lastAnalyzeMs < 650L) {
+                if (!running || processingFrame || now - lastAnalyzeMs < 600L) {
+                    return@setOnImageAvailableListener
+                }
+                val imgW = image.width
+                val imgH = image.height
+                if (imgW < imgH) {
+                    // Still in portrait
                     return@setOnImageAvailableListener
                 }
                 lastAnalyzeMs = now
+                frameCount++
 
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * width
+                val rowPadding = rowStride - pixelStride * imgW
 
                 val fullBmp = Bitmap.createBitmap(
-                    width + rowPadding / pixelStride,
-                    height,
+                    imgW + rowPadding / pixelStride,
+                    imgH,
                     Bitmap.Config.ARGB_8888
                 )
                 fullBmp.copyPixelsFromBuffer(buffer)
 
-                val left = (width * ROI_LEFT).toInt().coerceIn(0, width - 2)
-                val top = (height * ROI_TOP).toInt().coerceIn(0, height - 2)
-                val cropW = (width * (ROI_RIGHT - ROI_LEFT)).toInt().coerceIn(10, width - left)
-                val cropH = (height * (ROI_BOTTOM - ROI_TOP)).toInt().coerceIn(10, height - top)
+                val left = (imgW * ROI_LEFT).toInt().coerceIn(0, imgW - 2)
+                val top = (imgH * ROI_TOP).toInt().coerceIn(0, imgH - 2)
+                val cropW = (imgW * (ROI_RIGHT - ROI_LEFT)).toInt().coerceIn(10, imgW - left)
+                val cropH = (imgH * (ROI_BOTTOM - ROI_TOP)).toInt().coerceIn(10, imgH - top)
                 val roiBmp = Bitmap.createBitmap(fullBmp, left, top, cropW, cropH)
                 fullBmp.recycle()
 
                 processingFrame = true
-                analyzeRoiBitmap(roiBmp)
+                runDualPassOcr(roiBmp)
             } catch (_: Exception) {
                 processingFrame = false
             } finally {
@@ -157,69 +170,99 @@ class WindDetector(
         )
     }
 
-    private fun analyzeRoiBitmap(roi: Bitmap) {
-        val w = roi.width
-        val h = roi.height
-
-        // Build high-contrast binary image keeping bright cyan/green/white HUD text & arrows
-        val ocrBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    /**
+     * Pass 1: isolate mint/cyan/green HUD digits & arrows (works even on bright white cloud skies!).
+     * Pass 2: if Pass 1 fails, send the raw cropped ROI directly to ML Kit neural OCR.
+     */
+    private fun runDualPassOcr(rawRoi: Bitmap) {
+        val w = rawRoi.width
+        val h = rawRoi.height
+        val maskBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val colCounts = IntArray(w)
-        var totalGlow = 0
+        var glowPixels = 0
 
         for (y in 0 until h) {
             for (x in 0 until w) {
-                val c = roi.getPixel(x, y)
+                val c = rawRoi.getPixel(x, y)
                 val r = Color.red(c)
                 val g = Color.green(c)
                 val b = Color.blue(c)
-                // 《坦克大决战》 wind indicator is bright mint/cyan/white (high G & B, or very bright)
-                val isWindGlow = (g >= 175 && b >= 145) || (r >= 210 && g >= 210 && b >= 210)
-                if (isWindGlow) {
-                    ocrBmp.setPixel(x, y, Color.BLACK)
+                // Isolate mint/emerald/cyan wind digits & chevrons: G significantly higher than R
+                val isMintHud = (g - r >= 28 && g >= 135 && b >= 110) ||
+                    (g - r >= 40 && g >= 120)
+                if (isMintHud) {
+                    maskBmp.setPixel(x, y, Color.BLACK)
                     colCounts[x]++
-                    totalGlow++
+                    glowPixels++
                 } else {
-                    ocrBmp.setPixel(x, y, Color.WHITE)
+                    maskBmp.setPixel(x, y, Color.WHITE)
                 }
             }
         }
-        roi.recycle()
 
-        if (totalGlow < 15) {
-            ocrBmp.recycle()
-            processingFrame = false
+        // Also upscale 2x for sharper OCR on small digits like "2" or "5.5"
+        val scaledMask = Bitmap.createScaledBitmap(maskBmp, w * 2, h * 2, true)
+        maskBmp.recycle()
+
+        if (glowPixels < 12) {
+            scaledMask.recycle()
+            runRawFallback(rawRoi, colCounts)
             return
         }
 
-        val input = InputImage.fromBitmap(ocrBmp, 0)
-        recognizer.process(input)
+        recognizer.process(InputImage.fromBitmap(scaledMask, 0))
             .addOnSuccessListener { visionText ->
-                val raw = visionText.text.trim()
-                val speed = parseWindSpeed(raw)
+                val rawText = visionText.text.trim()
+                val speed = parseWindSpeed(rawText)
                 if (speed != null) {
-                    var dir = detectDirectionFromText(raw)
-                    if (dir == null) {
-                        // Compare bright pixel mass on the right vs left of the recognized number bounding box
-                        val firstBox = visionText.textBlocks.firstOrNull()?.boundingBox
-                        if (firstBox != null) {
-                            dir = detectDirectionFromPixels(colCounts, firstBox.left, firstBox.right)
-                        }
-                    }
-                    val finalDir = dir ?: lastDirection
-                    if (speed < 0.05) {
-                        onWindDetected(0.0, "自动 0.0")
-                    } else {
-                        lastDirection = finalDir
-                        val signed = speed * finalDir
-                        val arrow = if (finalDir > 0) "→" else "←"
-                        onWindDetected(signed, "自动 $arrow${String.format("%.1f", speed)}")
-                    }
+                    val dir = detectDirection(rawText, visionText.textBlocks.firstOrNull()?.boundingBox, colCounts, 2)
+                    emitWind(speed, dir)
+                    scaledMask.recycle()
+                    rawRoi.recycle()
+                    processingFrame = false
+                } else {
+                    scaledMask.recycle()
+                    runRawFallback(rawRoi, colCounts)
                 }
             }
+            .addOnFailureListener {
+                scaledMask.recycle()
+                runRawFallback(rawRoi, colCounts)
+            }
+    }
+
+    private fun runRawFallback(rawRoi: Bitmap, colCounts: IntArray) {
+        val scaledRaw = Bitmap.createScaledBitmap(rawRoi, rawRoi.width * 2, rawRoi.height * 2, true)
+        recognizer.process(InputImage.fromBitmap(scaledRaw, 0))
+            .addOnSuccessListener { visionText ->
+                val rawText = visionText.text.trim()
+                val speed = parseWindSpeed(rawText)
+                if (speed != null) {
+                    val dir = detectDirection(rawText, visionText.textBlocks.firstOrNull()?.boundingBox, colCounts, 2)
+                    emitWind(speed, dir)
+                } else if (frameCount % 3 == 0) {
+                    onWindDetected(null, "识别中#${frameCount}")
+                }
+            }
+            .addOnFailureListener {
+                onWindDetected(null, "OCR错误")
+            }
             .addOnCompleteListener {
-                ocrBmp.recycle()
+                scaledRaw.recycle()
+                rawRoi.recycle()
                 processingFrame = false
             }
+    }
+
+    private fun emitWind(speed: Double, dir: Double?) {
+        if (speed < 0.05) {
+            onWindDetected(0.0, "自动 0.0")
+        } else {
+            val finalDir = dir ?: lastDirection
+            lastDirection = finalDir
+            val arrow = if (finalDir > 0) "→" else "←"
+            onWindDetected(speed * finalDir, "自动 $arrow${String.format("%.1f", speed)}")
+        }
     }
 
     private fun parseWindSpeed(text: String): Double? {
@@ -228,12 +271,13 @@ class WindDetector(
             .replace('o', '0')
             .replace('S', '5')
             .replace('s', '5')
+            .replace('l', '1')
+            .replace('I', '1')
             .replace(',', '.')
         val m = NUMBER_PATTERN.matcher(cleaned)
         if (!m.find()) return null
         val token = m.group(1) ?: return null
         val rawVal = token.toDoubleOrNull() ?: return null
-        // Handle occasional missed decimal point like "55" -> 5.5
         val valNorm = if (rawVal > 15.0 && rawVal <= 150.0 && !token.contains(".")) {
             rawVal / 10.0
         } else {
@@ -242,38 +286,40 @@ class WindDetector(
         return if (valNorm in 0.0..15.0) valNorm else null
     }
 
-    private fun detectDirectionFromText(text: String): Double? {
+    private fun detectDirection(
+        text: String,
+        box: android.graphics.Rect?,
+        colCounts: IntArray,
+        scale: Int
+    ): Double? {
         val hasRight = text.contains(">") || text.contains("»") || text.contains("→")
         val hasLeft = text.contains("<") || text.contains("«") || text.contains("←")
-        return when {
-            hasRight && !hasLeft -> 1.0
-            hasLeft && !hasRight -> -1.0
-            else -> null
-        }
-    }
+        if (hasRight && !hasLeft) return 1.0
+        if (hasLeft && !hasRight) return -1.0
 
-    private fun detectDirectionFromPixels(colCounts: IntArray, boxLeft: Int, boxRight: Int): Double? {
         val w = colCounts.size
-        val cx = ((boxLeft + boxRight) * 0.5).toInt().coerceIn(1, w - 2)
-        // Check pixels outside the digit box (or split across the box center)
-        var leftMass = 0
-        var rightMass = 0
-        for (x in 0 until w) {
-            if (x < boxLeft - 2) leftMass += colCounts[x]
-            else if (x > boxRight + 2) rightMass += colCounts[x]
+        if (box != null) {
+            val bLeft = (box.left / scale).coerceIn(0, w - 1)
+            val bRight = (box.right / scale).coerceIn(0, w - 1)
+            var leftMass = 0
+            var rightMass = 0
+            for (x in 0 until w) {
+                if (x < bLeft - 1) leftMass += colCounts[x]
+                else if (x > bRight + 1) rightMass += colCounts[x]
+            }
+            if (abs(rightMass - leftMass) > 12) {
+                return if (rightMass > leftMass) 1.0 else -1.0
+            }
+            // Also compare asymmetry across the ROI center
+            val mid = w / 2
+            leftMass = 0
+            rightMass = 0
+            for (x in 0 until mid) leftMass += colCounts[x]
+            for (x in mid until w) rightMass += colCounts[x]
+            if (abs(rightMass - leftMass) > 18) {
+                return if (rightMass > leftMass) 1.0 else -1.0
+            }
         }
-        if (abs(rightMass - leftMass) > 20) {
-            return if (rightMass > leftMass) 1.0 else -1.0
-        }
-        // Fallback: compare outside center halves
-        leftMass = 0
-        rightMass = 0
-        for (x in 0 until cx) leftMass += colCounts[x]
-        for (x in cx until w) rightMass += colCounts[x]
-        return when {
-            rightMass > leftMass + 25 -> 1.0
-            leftMass > rightMass + 25 -> -1.0
-            else -> null
-        }
+        return null
     }
 }

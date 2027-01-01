@@ -100,9 +100,11 @@ class OverlayService : Service() {
         setupControlPanel()
 
         windDetector = WindDetector(this) { signedWind, status ->
-            windScreen = signedWind.coerceIn(-15.0, 15.0)
             autoWindStatus = status
-            windSeek.progress = (windScreen.coerceIn(-10.0, 10.0) * 10.0 + 100.0).roundToInt()
+            if (signedWind != null) {
+                windScreen = signedWind.coerceIn(-15.0, 15.0)
+                windSeek.progress = (windScreen.coerceIn(-10.0, 10.0) * 10.0 + 100.0).roundToInt()
+            }
             recalculateAndDraw()
         }
 
@@ -261,10 +263,14 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         wm.addView(canvasView, lp)
     }
@@ -275,10 +281,14 @@ class OverlayService : Service() {
             pinSizePx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             x = centerX - pinSizePx / 2
             y = centerY - pinSizePx / 2
         }
@@ -563,10 +573,29 @@ class OverlayService : Service() {
     private fun recalculateAndDraw() {
         updateScreenSize()
 
-        val tankCx = (tankPinLp.x + pinSizePx / 2f)
-        val tankCy = (tankPinLp.y + pinSizePx / 2f)
-        val targetCx = (targetPinLp.x + pinSizePx / 2f)
-        val targetCy = (targetPinLp.y + pinSizePx / 2f)
+        val canvasLoc = IntArray(2)
+        val tankLoc = IntArray(2)
+        val targetLoc = IntArray(2)
+        canvasView.getLocationOnScreen(canvasLoc)
+        tankPin.getLocationOnScreen(tankLoc)
+        targetPin.getLocationOnScreen(targetLoc)
+
+        val tankCx: Float
+        val tankCy: Float
+        val targetCx: Float
+        val targetCy: Float
+
+        if (tankPin.visibility == View.VISIBLE && tankPin.width > 0 && targetPin.width > 0) {
+            tankCx = (tankLoc[0] + tankPin.width / 2f) - canvasLoc[0]
+            tankCy = (tankLoc[1] + tankPin.height / 2f) - canvasLoc[1]
+            targetCx = (targetLoc[0] + targetPin.width / 2f) - canvasLoc[0]
+            targetCy = (targetLoc[1] + targetPin.height / 2f) - canvasLoc[1]
+        } else {
+            tankCx = (tankPinLp.x + pinSizePx / 2f) - canvasLoc[0]
+            tankCy = (tankPinLp.y + pinSizePx / 2f) - canvasLoc[1]
+            targetCx = (targetPinLp.x + pinSizePx / 2f) - canvasLoc[0]
+            targetCy = (targetPinLp.y + pinSizePx / 2f) - canvasLoc[1]
+        }
 
         val pxPerUnit = (screenW.toFloat() / unitsPerScreenWidth.toFloat()).coerceAtLeast(1f)
         val targetSignedX = (targetCx - tankCx) / pxPerUnit

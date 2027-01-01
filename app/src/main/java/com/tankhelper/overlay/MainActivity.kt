@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val title = TextView(this).apply {
-            text = "弹道悬浮尺 v1.1"
+            text = "弹道悬浮尺 v1.2"
             textSize = 24f
             paint.isFakeBoldText = true
         }
