@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">弹道悬浮尺</string>
+    <string name="notif_channel_name">弹道悬浮窗服务</string>
+    <string name="notif_title">弹道悬浮尺运行中</string>
+    <string name="notif_text">点击返回应用设置，或点击下方按钮关闭悬浮窗</string>
+    <string name="notif_stop">关闭悬浮窗</string>
+</resources>
