@@ -1,6 +1,5 @@
 package com.tankhelper.overlay
 
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,19 +27,18 @@ import androidx.core.app.NotificationCompat
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Lightweight, zero-capture visual overlay service for 《坦克大决战》.
+ * Keeps pixel-exact cutout-aware parabola alignment and fast one-tap wind adjustment.
+ */
 class OverlayService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.tankhelper.overlay.ACTION_STOP"
-        const val ACTION_START_PROJECTION = "com.tankhelper.overlay.ACTION_START_PROJECTION"
-        const val EXTRA_RESULT_CODE = "extra_result_code"
-        const val EXTRA_RESULT_DATA = "extra_result_data"
-
         const val PREFS_NAME = "tank_overlay_prefs"
         const val KEY_MAX_RANGE = "max_range"
         const val KEY_WIND_FACTOR = "wind_factor"
         const val KEY_UNITS_PER_WIDTH = "units_per_width"
-        const val KEY_NICKNAME = "player_nickname"
         private const val CHANNEL_ID = "tank_overlay_channel"
         private const val NOTIF_ID = 1001
     }
@@ -56,28 +54,6 @@ class OverlayService : Service() {
     private lateinit var expandedBody: LinearLayout
     private lateinit var powerRow: LinearLayout
 
-    private var windDetector: WindDetector? = null
-    private var autoWindStatus = "手动"
-    private var autoTrackTank = true
-    private var tankTrackStatus = ""
-    private var playerNickname = "你这瓜保甜吗"
-    private val watchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val watchdogRunnable = object : Runnable {
-        override fun run() {
-            val prevW = screenW
-            val prevH = screenH
-            updateScreenSize()
-            if (prevW != screenW || prevH != screenH) {
-                windDetector?.updateSize(screenW, screenH, densityDpi)
-                recalculateAndDraw()
-            } else if (windDetector?.isActive == true) {
-                // Ensure VirtualDisplay is sized to current display even if orientation changed before start
-                windDetector?.updateSize(screenW, screenH, densityDpi)
-            }
-            watchdogHandler.postDelayed(this, 1000L)
-        }
-    }
-
     // UI references
     private lateinit var headerTitle: TextView
     private lateinit var windLabel: TextView
@@ -88,10 +64,9 @@ class OverlayService : Service() {
     private lateinit var powerSeek: SeekBar
     private lateinit var btnMode: Button
     private lateinit var btnLockPins: Button
-    private lateinit var btnAutoTank: Button
 
     // Overlay state
-    private var solveMode = true // true = inverse solve power from pins; false = forward predict
+    private var solveMode = true
     private var pinsLocked = false
     private var expanded = true
     private var windScreen = 0.0
@@ -104,7 +79,6 @@ class OverlayService : Service() {
 
     private var screenW = 1080
     private var screenH = 2400
-    private var densityDpi = 420
     private var pinSizePx = 0
 
     override fun onCreate() {
@@ -115,42 +89,10 @@ class OverlayService : Service() {
         updateScreenSize()
         pinSizePx = (64 * resources.displayMetrics.density).roundToInt()
 
-        startForegroundNotif(withMediaProjection = false)
+        startForegroundNotif()
         setupCanvasOverlay()
         setupPinsOverlay()
         setupControlPanel()
-
-        windDetector = WindDetector(
-            context = this,
-            onWindDetected = { signedWind, status ->
-                autoWindStatus = status
-                if (signedWind != null) {
-                    windScreen = signedWind.coerceIn(-15.0, 15.0)
-                    windSeek.progress = (windScreen.coerceIn(-10.0, 10.0) * 10.0 + 100.0).roundToInt()
-                }
-                recalculateAndDraw()
-            },
-            onTankDetected = { cx, cy, _ ->
-                if (!autoTrackTank) return@WindDetector
-                updateScreenSize()
-                val newX = (cx - pinSizePx / 2f).roundToInt().coerceIn(-pinSizePx / 2, screenW - pinSizePx / 2)
-                val newY = (cy - pinSizePx / 2f).roundToInt().coerceIn(-pinSizePx / 2, screenH - pinSizePx / 2)
-                if (abs(newX - tankPinLp.x) > 4 || abs(newY - tankPinLp.y) > 4) {
-                    tankPinLp.x = newX
-                    tankPinLp.y = newY
-                    try {
-                        if (tankPin.isAttachedToWindow) wm.updateViewLayout(tankPin, tankPinLp)
-                    } catch (_: Exception) {}
-                }
-                tankTrackStatus = "·已锁"
-                recalculateAndDraw()
-            }
-        ).apply {
-            targetNickname = playerNickname
-            autoTrackTank = this@OverlayService.autoTrackTank
-        }
-
-        watchdogHandler.postDelayed(watchdogRunnable, 1000L)
         recalculateAndDraw()
     }
 
@@ -159,34 +101,8 @@ class OverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-
         loadPrefs()
         updateScreenSize()
-
-        if (intent?.action == ACTION_START_PROJECTION) {
-            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-            @Suppress("DEPRECATION")
-            val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-            } else {
-                intent.getParcelableExtra(EXTRA_RESULT_DATA)
-            }
-            if (resultCode == Activity.RESULT_OK && data != null) {
-                try {
-                    // Promote foreground service type before calling getMediaProjection on Android 14+
-                    startForegroundNotif(withMediaProjection = true)
-                    val ok = windDetector?.start(resultCode, data, screenW, screenH, densityDpi) ?: false
-                    if (ok) {
-                        canvasView.showWindRoiBox = true
-                    }
-                } catch (e: Exception) {
-                    autoWindStatus = "权限异常:${e.javaClass.simpleName}"
-                }
-            } else {
-                autoWindStatus = "未授权录屏"
-            }
-        }
-
         recalculateAndDraw()
         return START_STICKY
     }
@@ -197,7 +113,6 @@ class OverlayService : Service() {
         val oldH = screenH
         updateScreenSize()
 
-        // Proportionally reposition pins & control panel on portrait <-> landscape switch
         if (oldW > 0 && oldH > 0 && (oldW != screenW || oldH != screenH)) {
             val tankRelX = (tankPinLp.x + pinSizePx / 2f) / oldW.toFloat()
             val tankRelY = (tankPinLp.y + pinSizePx / 2f) / oldH.toFloat()
@@ -218,15 +133,12 @@ class OverlayService : Service() {
                 if (controlRoot.isAttachedToWindow) wm.updateViewLayout(controlRoot, controlLp)
             } catch (_: Exception) {}
 
-            windDetector?.updateSize(screenW, screenH, densityDpi)
             recalculateAndDraw()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        watchdogHandler.removeCallbacks(watchdogRunnable)
-        windDetector?.stop()
         safeRemove(canvasView)
         safeRemove(tankPin)
         safeRemove(targetPin)
@@ -240,21 +152,14 @@ class OverlayService : Service() {
         maxRange = prefs.getFloat(KEY_MAX_RANGE, 100f).toDouble()
         windFactor = prefs.getFloat(KEY_WIND_FACTOR, 0.035f).toDouble()
         unitsPerScreenWidth = prefs.getFloat(KEY_UNITS_PER_WIDTH, 100f).toDouble()
-        playerNickname = prefs.getString(KEY_NICKNAME, "你这瓜保甜吗")?.trim().orEmpty().ifEmpty { "你这瓜保甜吗" }
-        windDetector?.targetNickname = playerNickname
     }
 
-    /**
-     * Always reads the LIVE display dimensions so landscape orientation immediately
-     * unlocks full-screen dragging from left edge to right edge.
-     */
     private fun updateScreenSize() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)
         screenW = dm.widthPixels.coerceAtLeast(320)
         screenH = dm.heightPixels.coerceAtLeast(320)
-        densityDpi = dm.densityDpi.coerceAtLeast(160)
     }
 
     private fun safeRemove(view: View) {
@@ -263,7 +168,7 @@ class OverlayService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startForegroundNotif(withMediaProjection: Boolean) {
+    private fun startForegroundNotif() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
@@ -288,21 +193,14 @@ class OverlayService : Service() {
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(if (withMediaProjection) "自动风速识别已开启" else getString(R.string.notif_text))
+            .setContentText("极简悬浮尺运行中 · 轻巧省电")
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notif_stop), stopIntent)
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (withMediaProjection) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                0
-            }
-            startForeground(NOTIF_ID, notif, fgsType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
         }
@@ -347,14 +245,22 @@ class OverlayService : Service() {
         }
     }
 
-    private fun setupPinsOverlay() {
-        val initTankX = (screenW * 0.22f).roundToInt()
-        val initTankY = (screenH * 0.62f).roundToInt()
-        val initTargetX = (screenW * 0.78f).roundToInt()
-        val initTargetY = (screenH * 0.62f).roundToInt()
+    private fun resetPinsToCenter() {
+        updateScreenSize()
+        tankPinLp.x = (screenW * 0.25f).roundToInt() - pinSizePx / 2
+        tankPinLp.y = (screenH * 0.62f).roundToInt() - pinSizePx / 2
+        targetPinLp.x = (screenW * 0.75f).roundToInt() - pinSizePx / 2
+        targetPinLp.y = (screenH * 0.62f).roundToInt() - pinSizePx / 2
+        try {
+            if (tankPin.isAttachedToWindow) wm.updateViewLayout(tankPin, tankPinLp)
+            if (targetPin.isAttachedToWindow) wm.updateViewLayout(targetPin, targetPinLp)
+        } catch (_: Exception) {}
+        recalculateAndDraw()
+    }
 
-        tankPinLp = makePinLp(initTankX, initTankY)
-        targetPinLp = makePinLp(initTargetX, initTargetY)
+    private fun setupPinsOverlay() {
+        tankPinLp = makePinLp((screenW * 0.25f).roundToInt(), (screenH * 0.62f).roundToInt())
+        targetPinLp = makePinLp((screenW * 0.75f).roundToInt(), (screenH * 0.62f).roundToInt())
 
         tankPin = PinMarkerView(this, "我方", Color.parseColor("#FF06B6D4")) { dx, dy ->
             updateScreenSize()
@@ -382,17 +288,17 @@ class OverlayService : Service() {
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radiusDp).toFloat()
-            setStroke(dp(1), Color.parseColor("#55FFFFFF"))
+            setStroke(dp(1), Color.parseColor("#44FFFFFF"))
         }
     }
 
-    private fun makeChipButton(text: String, bgColor: Int = Color.parseColor("#44FFFFFF"), onClick: () -> Unit): Button {
+    private fun makeChipButton(text: String, bgColor: Int = Color.parseColor("#38FFFFFF"), onClick: () -> Unit): Button {
         return Button(this).apply {
             this.text = text
             textSize = 10.5f
             setTextColor(Color.WHITE)
             isAllCaps = false
-            setPadding(dp(4), dp(1), dp(4), dp(1))
+            setPadding(dp(3), dp(1), dp(3), dp(1))
             minimumWidth = 0
             minWidth = 0
             minimumHeight = 0
@@ -405,11 +311,11 @@ class OverlayService : Service() {
     private fun setupControlPanel() {
         controlRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(Color.parseColor("#CC0F172A"), 10)
+            background = roundedBg(Color.parseColor("#B80F172A"), 10)
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
-        // Draggable header row
+        // Draggable header bar
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -434,7 +340,6 @@ class OverlayService : Service() {
         headerRow.addView(btnToggleExpand)
         controlRoot.addView(headerRow)
 
-        // Allow dragging control panel by header bar
         var lastX = 0f
         var lastY = 0f
         headerRow.setOnTouchListener { _, event ->
@@ -457,13 +362,12 @@ class OverlayService : Service() {
             }
         }
 
-        // Expanded body
         expandedBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, 0)
         }
 
-        // Wind row
+        // Fast-tap wind control
         windLabel = TextView(this).apply {
             text = "风速: 无风 0.0"
             textSize = 10.5f
@@ -472,13 +376,12 @@ class OverlayService : Service() {
         expandedBody.addView(windLabel)
 
         windSeek = SeekBar(this).apply {
-            max = 200 // represents -10.0 to +10.0
+            max = 200 // -10.0 .. +10.0
             progress = 100
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     windScreen = (p - 100) / 10.0
-                    autoWindStatus = "手动"
                     recalculateAndDraw()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -491,10 +394,18 @@ class OverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        listOf("-1" to -1.0, "-0.5" to -0.5, "归零" to 0.0, "+0.5" to 0.5, "+1" to 1.0).forEach { (label, delta) ->
-            val b = makeChipButton(label) {
+        listOf(
+            "-2" to -2.0,
+            "-1" to -1.0,
+            "-0.5" to -0.5,
+            "0" to 0.0,
+            "+0.5" to 0.5,
+            "+1" to 1.0,
+            "+2" to 2.0
+        ).forEach { (label, delta) ->
+            val bg = if (delta == 0.0) Color.parseColor("#6664748B") else Color.parseColor("#38FFFFFF")
+            val b = makeChipButton(label, bg) {
                 windScreen = if (delta == 0.0) 0.0 else (windScreen + delta).coerceIn(-10.0, 10.0)
-                autoWindStatus = "手动"
                 windSeek.progress = (windScreen * 10.0 + 100.0).roundToInt()
                 recalculateAndDraw()
             }
@@ -505,7 +416,7 @@ class OverlayService : Service() {
         }
         expandedBody.addView(windBtns)
 
-        // Angle row
+        // Angle control
         angleLabel = TextView(this).apply {
             text = "仰角: 45°"
             textSize = 10.5f
@@ -569,17 +480,27 @@ class OverlayService : Service() {
         powerRow.addView(powerSeek)
         expandedBody.addView(powerRow)
 
-        // Action row
+        // Compact action row
+        val btnLp = { w: Float ->
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w).apply {
+                setMargins(dp(1), 0, dp(1), 0)
+            }
+        }
+
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(3), 0, 0)
         }
 
-        btnMode = makeChipButton("模式:反算") {
+        btnMode = makeChipButton("反算") {
             solveMode = !solveMode
-            btnMode.text = if (solveMode) "模式:反算" else "模式:正算"
+            btnMode.text = if (solveMode) "反算" else "正算"
             powerRow.visibility = if (solveMode) View.GONE else View.VISIBLE
             recalculateAndDraw()
+        }
+
+        val btnReset = makeChipButton("复位") {
+            resetPinsToCenter()
         }
 
         btnLockPins = makeChipButton("锁定标点", Color.parseColor("#FF2563EB")) {
@@ -596,46 +517,16 @@ class OverlayService : Service() {
             stopSelf()
         }
 
-        val btnLp = { w: Float ->
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w).apply {
-                setMargins(dp(1), 0, dp(1), 0)
-            }
-        }
-        actionRow.addView(btnMode, btnLp(1f))
-        actionRow.addView(btnLockPins, btnLp(1f))
-        actionRow.addView(btnClose, btnLp(0.62f))
+        actionRow.addView(btnMode, btnLp(0.75f))
+        actionRow.addView(btnReset, btnLp(0.75f))
+        actionRow.addView(btnLockPins, btnLp(1.1f))
+        actionRow.addView(btnClose, btnLp(0.75f))
         expandedBody.addView(actionRow)
-
-        val autoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(3), 0, 0)
-        }
-        btnAutoTank = makeChipButton("自锁我方:开", Color.parseColor("#FF059669")) {
-            autoTrackTank = !autoTrackTank
-            windDetector?.autoTrackTank = autoTrackTank
-            btnAutoTank.text = if (autoTrackTank) "自锁我方:开" else "自锁我方:关"
-            btnAutoTank.background = roundedBg(
-                Color.parseColor(if (autoTrackTank) "#FF059669" else "#44FFFFFF"),
-                6
-            )
-            if (!autoTrackTank) tankTrackStatus = ""
-            recalculateAndDraw()
-        }
-        autoRow.addView(btnAutoTank, btnLp(1f))
-        val btnEnableOcr = makeChipButton("开启识别", Color.parseColor("#FF7C3AED")) {
-            val open = Intent(this@OverlayService, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra("auto_request_capture", true)
-            }
-            startActivity(open)
-        }
-        autoRow.addView(btnEnableOcr, btnLp(0.85f))
-        expandedBody.addView(autoRow)
 
         controlRoot.addView(expandedBody)
 
         controlLp = WindowManager.LayoutParams(
-            dp(215),
+            dp(228),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -678,17 +569,17 @@ class OverlayService : Service() {
 
         val pxPerUnit = (screenW.toFloat() / unitsPerScreenWidth.toFloat()).coerceAtLeast(1f)
         val targetSignedX = (targetCx - tankCx) / pxPerUnit
-        val targetElev = (tankCy - targetCy) / pxPerUnit // upward positive
+        val targetElev = (tankCy - targetCy) / pxPerUnit
         val dir = if (targetSignedX >= 0.0) 1.0 else -1.0
 
         val cfg = BallisticSolver.Config(maxRange = maxRange, windFactor = windFactor)
 
         val windDirText = when {
             abs(windScreen) < 0.05 -> "无风 0.0"
-            windScreen > 0 -> "向右 → ${String.format("%.1f", windScreen)}"
-            else -> "← 向左 ${String.format("%.1f", abs(windScreen))}"
+            windScreen > 0 -> "→ ${String.format("%.1f", windScreen)}"
+            else -> "← ${String.format("%.1f", abs(windScreen))}"
         }
-        windLabel.text = "风速($autoWindStatus$tankTrackStatus): $windDirText"
+        windLabel.text = "风速: $windDirText"
         angleLabel.text = "仰角: ${angleDeg.roundToInt()}°"
         powerLabel.text = "力度: ${manualPower.roundToInt()}"
 
@@ -724,7 +615,6 @@ class OverlayService : Service() {
         canvasView.refShot = refShot
         canvasView.recommendedPowerText = readout
         canvasView.markersLocked = pinsLocked
-        canvasView.showWindRoiBox = windDetector?.isActive == true
         canvasView.invalidate()
     }
 }
