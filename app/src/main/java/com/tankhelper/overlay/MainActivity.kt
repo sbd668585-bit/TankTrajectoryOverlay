@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         val title = TextView(this).apply {
-            text = "弹道悬浮尺 v1.3"
+            text = "弹道悬浮尺 v1.4"
             textSize = 24f
             paint.isFakeBoldText = true
         }
@@ -106,12 +106,8 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 if (!ensureOverlayAndNotif()) return@setOnClickListener
                 saveCalibration()
-                val baseIntent = Intent(this@MainActivity, OverlayService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(baseIntent)
-                } else {
-                    startService(baseIntent)
-                }
+                // Request MediaProjection FIRST, then start OverlayService once with mediaProjection FGS type
+                stopService(Intent(this@MainActivity, OverlayService::class.java))
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
             }
@@ -218,6 +214,18 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
         return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("auto_request_capture", false)) {
+            if (ensureOverlayAndNotif()) {
+                saveCalibration()
+                stopService(Intent(this, OverlayService::class.java))
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+            }
+        }
     }
 
     override fun onResume() {

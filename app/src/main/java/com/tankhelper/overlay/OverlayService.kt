@@ -172,11 +172,18 @@ class OverlayService : Service() {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             if (resultCode == Activity.RESULT_OK && data != null) {
-                // Promote foreground service type before calling getMediaProjection on Android 14+
-                startForegroundNotif(withMediaProjection = true)
-                val ok = windDetector?.start(resultCode, data, screenW, screenH, densityDpi) ?: false
-                autoWindStatus = if (ok) "自动识别中…" else "启动失败"
-                canvasView.showWindRoiBox = ok
+                try {
+                    // Promote foreground service type before calling getMediaProjection on Android 14+
+                    startForegroundNotif(withMediaProjection = true)
+                    val ok = windDetector?.start(resultCode, data, screenW, screenH, densityDpi) ?: false
+                    if (ok) {
+                        canvasView.showWindRoiBox = true
+                    }
+                } catch (e: Exception) {
+                    autoWindStatus = "权限异常:${e.javaClass.simpleName}"
+                }
+            } else {
+                autoWindStatus = "未授权录屏"
             }
         }
 
@@ -615,6 +622,14 @@ class OverlayService : Service() {
             recalculateAndDraw()
         }
         autoRow.addView(btnAutoTank, btnLp(1f))
+        val btnEnableOcr = makeChipButton("开启识别", Color.parseColor("#FF7C3AED")) {
+            val open = Intent(this@OverlayService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra("auto_request_capture", true)
+            }
+            startActivity(open)
+        }
+        autoRow.addView(btnEnableOcr, btnLp(0.85f))
         expandedBody.addView(autoRow)
 
         controlRoot.addView(expandedBody)
