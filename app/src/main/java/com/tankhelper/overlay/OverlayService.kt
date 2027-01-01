@@ -490,8 +490,8 @@ class OverlayService : Service() {
         val readout: String
 
         if (solveMode) {
-            val solved = BallisticSolver.solvePower(cfg, angleDeg, targetSignedX, targetElev, windScreen)
-            val solvedZero = BallisticSolver.solvePower(cfg, angleDeg, targetSignedX, targetElev, 0.0)
+            val solved = BallisticSolver.solvePower(cfg, angleDeg, targetSignedX.toDouble(), targetElev.toDouble(), windScreen)
+            val solvedZero = BallisticSolver.solvePower(cfg, angleDeg, targetSignedX.toDouble(), targetElev.toDouble(), 0.0)
             mainShot = solved.shot
             refShot = solvedZero.shot
             readout = when {
@@ -501,8 +501,8 @@ class OverlayService : Service() {
             }
             headerTitle.text = "${angleDeg.roundToInt()}° · $readout"
         } else {
-            mainShot = BallisticSolver.simulate(cfg, angleDeg, manualPower, windScreen, targetElev, dir)
-            refShot = BallisticSolver.simulate(cfg, angleDeg, manualPower, 0.0, targetElev, dir)
+            mainShot = BallisticSolver.simulate(cfg, angleDeg, manualPower, windScreen, targetElev.toDouble(), dir)
+            refShot = BallisticSolver.simulate(cfg, angleDeg, manualPower, 0.0, targetElev.toDouble(), dir)
             readout = "正算 ${manualPower.roundToInt()}力"
             headerTitle.text = "${angleDeg.roundToInt()}° · $readout"
         }

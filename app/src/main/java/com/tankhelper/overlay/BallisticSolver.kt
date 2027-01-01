@@ -136,8 +136,8 @@ object BallisticSolver {
             val diff = alongHit - targetAlong
 
             if (prevDiff != null && prevDiff <= 0.0 && diff >= 0.0 && prevP != null) {
-                var lo = prevP
-                var hi = p
+                var lo: Double = prevP
+                var hi: Double = p
                 repeat(30) {
                     val mid = (lo + hi) * 0.5
                     val midShot = simulate(config, angleDeg, mid, windScreen, targetElev, dir)
