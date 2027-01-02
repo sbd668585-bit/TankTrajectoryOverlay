@@ -60,7 +60,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         root.addView(TextView(this).apply {
-            text = "弹道悬浮尺 v3.6 炮口锚定版"
+            text = "弹道悬浮尺 v3.7 抗背景精准版"
             textSize = 23f
             paint.isFakeBoldText = true
         })

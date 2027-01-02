@@ -11,8 +11,8 @@ android {
         applicationId = "com.tankhelper.overlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "3.6.0"
+        versionCode = 14
+        versionName = "3.7.0"
     }
 
     buildTypes {
