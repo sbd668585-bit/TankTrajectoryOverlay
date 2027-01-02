@@ -102,7 +102,7 @@ class OverlayService : Service() {
     private var maxRange = 100.0
     private var windFactor = 0.035
     private var unitsPerScreenWidth = 100.0
-    private var autoWindK = 0.0
+    private var autoWindK = 0.035
     private var autoWind = true
 
     private var screenW = 1080
@@ -270,7 +270,7 @@ class OverlayService : Service() {
         r.selfArrow?.let {
             lastSelf = it; lastSelfW = r.width; lastSelfH = r.height; lastSelfAt = now
         }
-        if ((r.selfArrow == null && now - lastSelfAt > 260) || (!r.dim && r.chain == null)) lastSelf = null
+        if (!r.dim || (r.selfArrow == null && now - lastSelfAt > 200)) lastSelf = null
         if (!r.dim && r.windDir != 0) lastGlyphDir = r.windDir
 
         // Auto-snap the manual "我方" pin to the launch point (muzzle) or the ▼ marker
@@ -354,7 +354,7 @@ class OverlayService : Service() {
         maxRange = prefs.getFloat(KEY_MAX_RANGE, 100f).toDouble()
         windFactor = prefs.getFloat(KEY_WIND_FACTOR, 0.035f).toDouble()
         unitsPerScreenWidth = prefs.getFloat(KEY_UNITS_PER_WIDTH, 100f).toDouble()
-        autoWindK = prefs.getFloat(KEY_AUTO_WIND_K, 0f).toDouble()
+        autoWindK = prefs.getFloat(KEY_AUTO_WIND_K, 0.035f).toDouble()
         autoWind = prefs.getBoolean(KEY_AUTO_WIND, true)
     }
 
@@ -760,32 +760,56 @@ class OverlayService : Service() {
             else -> "← ${String.format("%.1f", abs(windScreen))}"
         }
         windLabel.text = "风速: $windDirText" + if (windAutoText.isNotEmpty()) " ($windAutoText)" else ""
-        kLabel.text = "风偏修正: ${String.format("%.3f", autoWindK)}"
+        kLabel.text = "风偏辅助线强度: ${String.format("%.3f", autoWindK)}"
         angleLabel.text = "仰角: ${angleDeg.roundToInt()}°"
         powerLabel.text = "力度: ${manualPower.roundToInt()}"
 
         // ---- auto layer (drawn in every mode when available) ----
         val ch = lastChain
+        var windRelationText = ""
         if (ch != null && lastChainW > 0) {
             val sx = screenW.toFloat() / lastChainW
             val sy = screenH.toFloat() / lastChainH
-            val path = AutoTrajectory.build(ch, lastChainW, lastChainH, windScreen, autoWindK)
-            val xs = FloatArray(path.count) { path.xs[it] * sx - offX }
-            val ys = FloatArray(path.count) { path.ys[it] * sy - offY }
-            canvasView.autoXs = xs
-            canvasView.autoYs = ys
-            canvasView.autoCount = path.count
-            canvasView.autoApex = if (path.hasApex) floatArrayOf(path.apexX * sx - offX, path.apexY * sy - offY) else null
-            canvasView.autoEnd = floatArrayOf(path.endX * sx - offX, path.endY * sy - offY)
+            // Main extended line: pure extrapolation of the game's pink preview (no extra wind added)
+            val mainPath = AutoTrajectory.build(ch, lastChainW, lastChainH, 0.0, 0.0)
+            canvasView.autoXs = FloatArray(mainPath.count) { mainPath.xs[it] * sx - offX }
+            canvasView.autoYs = FloatArray(mainPath.count) { mainPath.ys[it] * sy - offY }
+            canvasView.autoCount = mainPath.count
+            canvasView.autoApex = if (mainPath.hasApex) floatArrayOf(mainPath.apexX * sx - offX, mainPath.apexY * sy - offY) else null
+            canvasView.autoEnd = floatArrayOf(mainPath.endX * sx - offX, mainPath.endY * sy - offY)
             val d = FloatArray(ch.dots.size * 2)
             ch.dots.forEachIndexed { i, p -> d[2 * i] = p.x * sx - offX; d[2 * i + 1] = p.y * sy - offY }
             canvasView.autoDots = d
+
+            // Auxiliary wind-compensated line: adds real-time wind effect (headwind/tailwind)
+            val shotDir = if (ch.far.x >= ch.near.x) 1.0 else -1.0
+            if (abs(windScreen) >= 0.05 && autoWindK > 0.0005) {
+                val isTailwind = (windScreen * shotDir) > 0.0
+                windRelationText = if (isTailwind) "顺" else "逆"
+                val wPath = AutoTrajectory.build(ch, lastChainW, lastChainH, windScreen, autoWindK)
+                canvasView.windXs = FloatArray(wPath.count) { wPath.xs[it] * sx - offX }
+                canvasView.windYs = FloatArray(wPath.count) { wPath.ys[it] * sy - offY }
+                canvasView.windCount = wPath.count
+                canvasView.windEnd = floatArrayOf(wPath.endX * sx - offX, wPath.endY * sy - offY)
+                canvasView.windEndLabel = if (isTailwind) "顺风落点" else "逆风落点"
+            } else {
+                canvasView.windXs = null
+                canvasView.windYs = null
+                canvasView.windCount = 0
+                canvasView.windEnd = null
+                canvasView.windEndLabel = null
+            }
         } else {
             canvasView.autoXs = null
             canvasView.autoYs = null
             canvasView.autoCount = 0
             canvasView.autoApex = null
             canvasView.autoEnd = null
+            canvasView.windXs = null
+            canvasView.windYs = null
+            canvasView.windCount = 0
+            canvasView.windEnd = null
+            canvasView.windEndLabel = null
             canvasView.autoDots = null
         }
         val self = lastSelf
@@ -796,8 +820,9 @@ class OverlayService : Service() {
         if (mode == MODE_AUTO) {
             canvasView.showManual = false
             canvasView.autoLabel = null // keep battlefield clean; status lives in the mini header bar
+            val relTag = if (windRelationText.isNotEmpty()) "($windRelationText)" else ""
             val dotState = lastChain?.let { " · 线${it.dots.size}" } ?: ""
-            headerTitle.text = "自动 · 风$windDirText$dotState"
+            headerTitle.text = "自动 · 风$windDirText$relTag$dotState"
             canvasView.invalidate()
             return
         }

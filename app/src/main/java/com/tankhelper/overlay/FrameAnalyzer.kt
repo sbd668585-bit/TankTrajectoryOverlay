@@ -119,7 +119,7 @@ class FrameAnalyzer {
                     if (s >= 0.30f && r >= g + 30 && b >= g) {
                         val hu = hue(r, g, b, mx, mn)
                         if (hu in 305f..350f) m = PINK
-                    } else if (s >= 0.45f && g == mx && mx >= 128 && y < yBottomGreen) {
+                    } else if (s >= 0.52f && g == mx && mx >= 128 && y < yBottomGreen) {
                         val hu = hue(r, g, b, mx, mn)
                         if (hu in 65f..150f) m = GREEN
                     }

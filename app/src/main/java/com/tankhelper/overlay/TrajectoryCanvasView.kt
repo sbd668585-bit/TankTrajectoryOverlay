@@ -37,6 +37,12 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     var autoCount: Int = 0
     var autoApex: FloatArray? = null     // [x, y]
     var autoEnd: FloatArray? = null      // [x, y]
+    // Wind-compensated auxiliary curve drawn alongside the main extended preview
+    var windXs: FloatArray? = null
+    var windYs: FloatArray? = null
+    var windCount: Int = 0
+    var windEnd: FloatArray? = null      // [x, y]
+    var windEndLabel: String? = null
     var autoDots: FloatArray? = null     // x0,y0,x1,y1...
     var selfMarker: FloatArray? = null   // [x, y]
     var autoLabel: String? = null
@@ -73,6 +79,31 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         strokeWidth = 3f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+    }
+
+    // Wind-compensated auxiliary trajectory: dashed royal-blue/white (avoids pink/green/cyan analyzer bands)
+    private val windAuxOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#99000000")
+        style = Paint.Style.STROKE
+        strokeWidth = 4.6f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(12f * density, 9f * density), 0f)
+    }
+
+    private val windAuxLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF60A5FA") // bright sky-royal blue (H ~212°, safe outside cyan 150-205°)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(12f * density, 9f * density), 0f)
+    }
+
+    private val windEndPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF60A5FA")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
     }
 
     private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -171,6 +202,26 @@ class TrajectoryCanvasView(context: Context) : View(context) {
                 val ex = e[0].coerceIn(8f * density, width - 8f * density)
                 val ey = e[1].coerceIn(8f * density, height - 8f * density)
                 canvas.drawCircle(ex, ey, 9f * density, endPaint)
+            }
+        }
+
+        // Draw wind-compensated auxiliary curve alongside the main line when wind is active
+        val wxs = windXs
+        val wys = windYs
+        if (wxs != null && wys != null && windCount >= 2) {
+            path.reset()
+            path.moveTo(wxs[0], wys[0])
+            for (i in 1 until windCount) path.lineTo(wxs[i], wys[i])
+            canvas.drawPath(path, windAuxOutlinePaint)
+            canvas.drawPath(path, windAuxLinePaint)
+
+            windEnd?.let { e ->
+                val ex = e[0].coerceIn(8f * density, width - 8f * density)
+                val ey = e[1].coerceIn(8f * density, height - 8f * density)
+                canvas.drawCircle(ex, ey, 8f * density, windEndPaint)
+                windEndLabel?.let { lbl ->
+                    drawPill(canvas, lbl, ex, ey - 18f * density)
+                }
             }
         }
         autoLabel?.let { drawPill(canvas, it, width / 2f, height - 20f * density) }
