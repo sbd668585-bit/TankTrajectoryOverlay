@@ -10,12 +10,16 @@ import android.view.View
 import kotlin.math.abs
 
 /**
- * Full-screen transparent, touch-pass-through view that renders either:
- * - Pure-visual auto-extended parabola from the game's pink preview dots + green self lock
- * - Manual wind-compensated parabolic ruler (v2.0 fallback)
+ * Full-screen transparent, touch-pass-through view.
+ *
+ * NOTE: every colour here deliberately avoids the hue bands the screen analyzer looks for
+ * (pink 305-350°, green 65-150°, cyan 150-205°), because MediaProjection also captures
+ * our own overlay.
  */
 class TrajectoryCanvasView(context: Context) : View(context) {
 
+    // ---- manual ruler ----
+    var showManual: Boolean = true
     var tankX: Float = 260f
     var tankY: Float = 680f
     var targetX: Float = 860f
@@ -27,18 +31,20 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     var recommendedPowerText: String = "--"
     var markersLocked: Boolean = false
 
-    // v3.0 vision overlay state
-    var autoVisionEnabled: Boolean = false
-    var autoSelfArrow: ScreenVisionAnalyzer.ArrowHit? = null
-    var autoFittedArc: ScreenVisionAnalyzer.FittedArc? = null
-    var autoWindLabel: String = ""
-    var showManualPins: Boolean = true
-    var showDebugWindBox: Boolean = false
+    // ---- auto (screen-analysis) layer, already in view coordinates ----
+    var autoXs: FloatArray? = null
+    var autoYs: FloatArray? = null
+    var autoCount: Int = 0
+    var autoApex: FloatArray? = null     // [x, y]
+    var autoEnd: FloatArray? = null      // [x, y]
+    var autoDots: FloatArray? = null     // x0,y0,x1,y1...
+    var selfMarker: FloatArray? = null   // [x, y]
+    var autoLabel: String? = null
 
     private val density = resources.displayMetrics.density
 
     private val mainLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FF22D3EE")
+        color = Color.parseColor("#FFFFD23F") // warm yellow
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
         strokeCap = Paint.Cap.ROUND
@@ -46,40 +52,33 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         setShadowLayer(4f * density, 0f, 0f, Color.parseColor("#AA000000"))
     }
 
-    private val autoArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFACC15") // High-contrast yellow on darkened aiming background
-        style = Paint.Style.STROKE
-        strokeWidth = 3.2f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        setShadowLayer(5f * density, 0f, 0f, Color.parseColor("#CC000000"))
-    }
-
-    private val autoDotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EE22D3EE")
-        style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
-    }
-
-    private val autoSelfRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#EE22C55E")
-        style = Paint.Style.STROKE
-        strokeWidth = 2.4f * density
-        setShadowLayer(4f * density, 0f, 0f, Color.parseColor("#AA000000"))
-    }
-
-    private val windBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#9938BDF8")
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
-        pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
-    }
-
     private val refLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#BBFFFFFF")
         style = Paint.Style.STROKE
         strokeWidth = 1.8f * density
         pathEffect = DashPathEffect(floatArrayOf(10f * density, 8f * density), 0f)
+    }
+
+    private val autoOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CC1A1A1A")
+        style = Paint.Style.STROKE
+        strokeWidth = 6f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val autoLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFFFA726") // orange
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#DDFFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * density
     }
 
     private val sightLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -90,7 +89,7 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     }
 
     private val tankAnchorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CC06B6D4")
+        color = Color.parseColor("#CC3B82F6")
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
     }
@@ -101,13 +100,26 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         strokeWidth = 2f * density
     }
 
+    private val selfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFFFFFFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        pathEffect = DashPathEffect(floatArrayOf(5f * density, 4f * density), 0f)
+    }
+
     private val apexDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFACC15")
         style = Paint.Style.FILL
     }
 
+    private val endPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFEF4444")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+    }
+
     private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#CC0F172A")
+        color = Color.parseColor("#BB0F172A")
         style = Paint.Style.FILL
     }
 
@@ -127,147 +139,76 @@ class TrajectoryCanvasView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        drawAuto(canvas)
+        if (showManual) drawManual(canvas)
+    }
 
-        val loc = IntArray(2)
-        getLocationOnScreen(loc)
-        val offX = loc[0].toFloat()
-        val offY = loc[1].toFloat()
-        val fullW = resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(width.toFloat())
-        val fullH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(height.toFloat())
+    private fun drawAuto(canvas: Canvas) {
+        selfMarker?.let { p ->
+            val r = 14f * density
+            canvas.drawCircle(p[0], p[1], r, selfPaint)
+            drawPill(canvas, "我方", p[0], p[1] - r - 12f * density)
+        }
 
-        if (autoVisionEnabled) {
-            if (showDebugWindBox) {
-                canvas.drawRect(
-                    fullW * 0.42f - offX,
-                    fullH * 0.165f - offY,
-                    fullW * 0.58f - offX,
-                    fullH * 0.245f - offY,
-                    windBoxPaint
-                )
+        val xs = autoXs
+        val ys = autoYs
+        if (xs != null && ys != null && autoCount >= 2) {
+            path.reset()
+            path.moveTo(xs[0], ys[0])
+            for (i in 1 until autoCount) path.lineTo(xs[i], ys[i])
+            canvas.drawPath(path, autoOutlinePaint)
+            canvas.drawPath(path, autoLinePaint)
+
+            autoDots?.let { d ->
+                var i = 0
+                while (i + 1 < d.size) {
+                    canvas.drawCircle(d[i], d[i + 1], 4f * density, dotRingPaint)
+                    i += 2
+                }
             }
-
-            // Green self-turn arrow lock ring
-            autoSelfArrow?.let { arrow ->
-                val ax = arrow.normX * fullW - offX
-                val ay = arrow.normY * fullH - offY
-                val r = 16f * density
-                canvas.drawCircle(ax, ay, r, autoSelfRingPaint)
+            autoApex?.let { canvas.drawCircle(it[0], it[1], 4.5f * density, apexDotPaint) }
+            autoEnd?.let { e ->
+                val ex = e[0].coerceIn(8f * density, width - 8f * density)
+                val ey = e[1].coerceIn(8f * density, height - 8f * density)
+                canvas.drawCircle(ex, ey, 9f * density, endPaint)
             }
+        }
+        autoLabel?.let { drawPill(canvas, it, width / 2f, height - 20f * density) }
+    }
 
-            // Fitted parabola extension from pink preview dots
-            val arc = autoFittedArc
-            if (arc != null) {
-                val sx = fullW / arc.frameW.toFloat()
-                val sy = fullH / arc.frameH.toFloat()
+    private fun drawManual(canvas: Canvas) {
+        canvas.drawLine(tankX, tankY, targetX, targetY, sightLinePaint)
 
-                // Highlight matched game dots
-                for (pt in arc.inliers) {
-                    canvas.drawCircle(pt.x * sx - offX, pt.y * sy - offY, 5.5f * density, autoDotRingPaint)
-                }
+        refShot?.let { shot -> if (shot.reachable) drawShotPath(canvas, shot, refLinePaint) }
 
-                // Draw smooth extended parabola all the way down to screen bottom
-                path.reset()
-                var started = false
-                val stepPx = 4f
-                if (arc.endDir > 0) {
-                    var x = arc.startX
-                    while (x <= arc.frameW.toFloat()) {
-                        val y = arc.evalY(x)
-                        val px = x * sx - offX
-                        val py = y * sy - offY
-                        if (py in -40f..(height + 40f)) {
-                            if (!started) {
-                                path.moveTo(px, py)
-                                started = true
-                            } else {
-                                path.lineTo(px, py)
-                            }
-                        }
-                        if (started && y > arc.frameH.toFloat()) break
-                        x += stepPx
-                    }
-                } else {
-                    var x = arc.startX
-                    while (x >= 0f) {
-                        val y = arc.evalY(x)
-                        val px = x * sx - offX
-                        val py = y * sy - offY
-                        if (py in -40f..(height + 40f)) {
-                            if (!started) {
-                                path.moveTo(px, py)
-                                started = true
-                            } else {
-                                path.lineTo(px, py)
-                            }
-                        }
-                        if (started && y > arc.frameH.toFloat()) break
-                        x -= stepPx
-                    }
-                }
-                if (started) {
-                    canvas.drawPath(path, autoArcPaint)
-                }
-
-                // Apex dot
-                val apexScreenX = arc.apexX * sx - offX
-                val apexScreenY = arc.apexY * sy - offY
-                if (apexScreenY in 0f..height.toFloat()) {
-                    canvas.drawCircle(apexScreenX, apexScreenY, 4.5f * density, apexDotPaint)
-                }
-
-                // Floating status pill above apex
-                val pillText = buildString {
-                    append("续线 ${arc.inliers.size}点")
-                    if (autoWindLabel.isNotEmpty()) {
-                        append(" | ")
-                        append(autoWindLabel)
-                    }
-                }
-                drawPill(canvas, pillText, apexScreenX, (apexScreenY - 22f * density).coerceAtLeast(36f * density))
+        mainShot?.let { shot ->
+            if (shot.reachable) {
+                drawShotPath(canvas, shot, mainLinePaint)
+                val ax = tankX + (shot.apexX * pxPerUnit).toFloat()
+                val ay = tankY - (shot.apexY * pxPerUnit).toFloat()
+                if (ay > -20f && ay < height + 20f) canvas.drawCircle(ax, ay, 4f * density, apexDotPaint)
+                val lx = tankX + (shot.xHit * pxPerUnit).toFloat()
+                val ly = tankY - (shot.yHit * pxPerUnit).toFloat()
+                canvas.drawCircle(lx, ly, 5f * density, apexDotPaint)
             }
         }
 
-        // Manual dual-pin trajectory ruler
-        if (showManualPins) {
-            canvas.drawLine(tankX, tankY, targetX, targetY, sightLinePaint)
-
-            refShot?.let { shot ->
-                if (shot.reachable) drawShotPath(canvas, shot, refLinePaint)
-            }
-
-            mainShot?.let { shot ->
-                if (shot.reachable) {
-                    drawShotPath(canvas, shot, mainLinePaint)
-
-                    val ax = tankX + (shot.apexX * pxPerUnit).toFloat()
-                    val ay = tankY - (shot.apexY * pxPerUnit).toFloat()
-                    if (ay > -20f && ay < height + 20f) {
-                        canvas.drawCircle(ax, ay, 4f * density, apexDotPaint)
-                    }
-
-                    val lx = tankX + (shot.xHit * pxPerUnit).toFloat()
-                    val ly = tankY - (shot.yHit * pxPerUnit).toFloat()
-                    canvas.drawCircle(lx, ly, 5f * density, apexDotPaint)
-                }
-            }
-
-            if (markersLocked) {
-                val r = 10f * density
-                canvas.drawCircle(tankX, tankY, r, tankAnchorPaint)
-                canvas.drawCircle(targetX, targetY, r, targetAnchorPaint)
-                canvas.drawLine(targetX - r * 1.3f, targetY, targetX + r * 1.3f, targetY, targetAnchorPaint)
-                canvas.drawLine(targetX, targetY - r * 1.3f, targetX, targetY + r * 1.3f, targetAnchorPaint)
-            }
-
-            val pillText = buildString {
-                append(recommendedPowerText)
-                if (abs(windScreen) >= 0.05) {
-                    val arrow = if (windScreen > 0) "→" else "←"
-                    append(" | 风$arrow${String.format("%.1f", abs(windScreen))}")
-                }
-            }
-            drawPill(canvas, pillText, targetX, targetY - 38f * density)
+        if (markersLocked) {
+            val r = 10f * density
+            canvas.drawCircle(tankX, tankY, r, tankAnchorPaint)
+            canvas.drawCircle(targetX, targetY, r, targetAnchorPaint)
+            canvas.drawLine(targetX - r * 1.3f, targetY, targetX + r * 1.3f, targetY, targetAnchorPaint)
+            canvas.drawLine(targetX, targetY - r * 1.3f, targetX, targetY + r * 1.3f, targetAnchorPaint)
         }
+
+        val pillText = buildString {
+            append(recommendedPowerText)
+            if (abs(windScreen) >= 0.05) {
+                val arrow = if (windScreen > 0) "→" else "←"
+                append(" | 风$arrow${String.format("%.1f", abs(windScreen))}")
+            }
+        }
+        drawPill(canvas, pillText, targetX, targetY - 38f * density)
     }
 
     private fun drawPill(canvas: Canvas, text: String, cx: Float, cy: Float) {
@@ -275,15 +216,11 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         val padH = 8f * density
         val pillH = 22f * density
         val pillCx = cx.coerceIn(textW / 2f + padH + 8f, (width - textW / 2f - padH - 8f).coerceAtLeast(textW / 2f + padH + 8f))
-        val pillCy = cy.coerceAtLeast(pillH + 8f)
+        val pillCy = cy.coerceIn(pillH + 8f, (height - pillH / 2f - 4f).coerceAtLeast(pillH + 8f))
         canvas.drawRoundRect(
-            pillCx - textW / 2f - padH,
-            pillCy - pillH / 2f,
-            pillCx + textW / 2f + padH,
-            pillCy + pillH / 2f,
-            pillH / 2f,
-            pillH / 2f,
-            labelBgPaint
+            pillCx - textW / 2f - padH, pillCy - pillH / 2f,
+            pillCx + textW / 2f + padH, pillCy + pillH / 2f,
+            pillH / 2f, pillH / 2f, labelBgPaint
         )
         canvas.drawText(text, pillCx, pillCy + 4.5f * density, labelTextPaint)
     }
@@ -293,10 +230,8 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         val steps = 72
         for (i in 0..steps) {
             val t = (i.toDouble() / steps) * shot.tHit
-            val wx = shot.sampleX(t)
-            val wy = shot.sampleY(t)
-            val sx = tankX + (wx * pxPerUnit).toFloat()
-            val sy = tankY - (wy * pxPerUnit).toFloat()
+            val sx = tankX + (shot.sampleX(t) * pxPerUnit).toFloat()
+            val sy = tankY - (shot.sampleY(t) * pxPerUnit).toFloat()
             if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
         }
         canvas.drawPath(path, paint)

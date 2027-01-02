@@ -38,6 +38,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    // Bundled Latin-only text recognition for crisp wind HUD digits (0, 0.3, 5.2, etc.)
+    // Bundled on-device OCR (works offline, no Google Play Services needed - OK on Huawei)
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }

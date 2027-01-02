@@ -1,0 +1,402 @@
+package com.tankhelper.overlay
+
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.random.Random
+
+/**
+ * Pure-Kotlin, allocation-light visual analyzer for 《坦克大决战》 frames.
+ *
+ * Input pixels are packed as produced by an RGBA_8888 ImageReader read through a
+ * little-endian IntBuffer: R = bits 0..7, G = 8..15, B = 16..23.
+ *
+ * Thresholds were tuned on real 1594x720 phone recordings and are scaled by
+ * k = frameWidth / 1594 so they work at any capture resolution.
+ *
+ * Detects:
+ *  1. Aiming state (the game dims the whole scene while you drag to aim).
+ *  2. The bright green "▼" marker above the acting (your) tank.
+ *  3. The pink/magenta dotted preview trajectory drawn by the game, fitted with a
+ *     RANSAC parabola so the truncated second half can be extrapolated.
+ *  4. Wind direction from the cyan «/» glyph position relative to the white digits
+ *     in the top-center HUD (only in non-dimmed frames; the value itself is OCR'd).
+ */
+class FrameAnalyzer {
+
+    data class Pt(val x: Float, val y: Float)
+
+    data class Chain(
+        val a: Double,
+        val b: Double,
+        val c: Double,
+        val dots: List<Pt>,
+        val near: Pt,       // launch-side end of the visible preview (muzzle)
+        val far: Pt,        // far end of the visible preview
+        val dxStep: Double  // median horizontal spacing between consecutive dots (px)
+    ) {
+        fun y(x: Double): Double = (a * x + b) * x + c
+    }
+
+    data class Result(
+        val width: Int,
+        val height: Int,
+        val medianV: Float,
+        val dim: Boolean,
+        val selfArrow: Pt?,
+        val chain: Chain?,
+        val windDir: Int,       // -1 = blowing left, +1 = blowing right, 0 = unknown
+        val windCyanPx: Int,
+        val pinkCandidates: Int
+    )
+
+    private class Comp {
+        var minX = 0; var minY = 0; var maxX = 0; var maxY = 0
+        var area = 0; var sumX = 0L; var sumY = 0L; var id = 0
+        val w get() = maxX - minX + 1
+        val h get() = maxY - minY + 1
+        val cx get() = sumX.toFloat() / area
+        val cy get() = sumY.toFloat() / area
+    }
+
+    private var mask = ByteArray(0)
+    private var labels = IntArray(0)
+    private var stack = IntArray(0)
+    private var frameCounter = 0
+
+    companion object {
+        private const val PINK: Int = 1
+        private const val GREEN: Int = 2
+        const val WIND_X0 = 0.40f
+        const val WIND_X1 = 0.60f
+        const val WIND_Y0 = 0.16f
+        const val WIND_Y1 = 0.26f
+    }
+
+    // ---------- colour helpers (h in degrees, s/v in 0..1) ----------
+    private fun hue(r: Int, g: Int, b: Int, mx: Int, mn: Int): Float {
+        val d = (mx - mn).toFloat()
+        if (d <= 0f) return 0f
+        var h = when (mx) {
+            r -> 60f * ((g - b) / d)
+            g -> 60f * ((b - r) / d) + 120f
+            else -> 60f * ((r - g) / d) + 240f
+        }
+        if (h < 0f) h += 360f
+        return h
+    }
+
+    fun analyze(px: IntArray, w: Int, h: Int): Result {
+        frameCounter++
+        val n = w * h
+        if (mask.size < n) {
+            mask = ByteArray(n)
+            labels = IntArray(n)
+            stack = IntArray(n)
+        }
+        val k = w / 1594f
+        val yTop = (h * 0.15f).toInt()
+        val yBottomGreen = (h * 0.82f).toInt()
+
+        // ---- pass 1: brightness histogram (sampled) + colour masks ----
+        val hist = IntArray(256)
+        var sampled = 0
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val p = px[row + x]
+                val r = p and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = (p shr 16) and 0xFF
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                if ((x and 7) == 0 && (y and 3) == 0) { hist[mx]++; sampled++ }
+                var m = 0
+                if (y >= yTop && mx >= 115) {
+                    val s = if (mx == 0) 0f else (mx - mn).toFloat() / mx
+                    // quick pre-filters before computing hue
+                    if (s >= 0.30f && r >= g + 30 && b >= g) {
+                        val hu = hue(r, g, b, mx, mn)
+                        if (hu in 305f..350f) m = PINK
+                    } else if (s >= 0.45f && g == mx && mx >= 128 && y < yBottomGreen) {
+                        val hu = hue(r, g, b, mx, mn)
+                        if (hu in 65f..150f) m = GREEN
+                    }
+                }
+                mask[row + x] = m.toByte()
+                labels[row + x] = 0
+            }
+        }
+        var acc = 0
+        var medianBin = 0
+        for (i in 0 until 256) { acc += hist[i]; if (acc >= sampled / 2) { medianBin = i; break } }
+        val medianV = medianBin / 255f
+        val dim = medianV < 0.5f
+
+        // ---- connected components ----
+        val pinkComps = ArrayList<Comp>()
+        val greenComps = ArrayList<Comp>()
+        var nextId = 1
+        for (i in 0 until n) {
+            val m = mask[i].toInt()
+            if (m == 0 || labels[i] != 0) continue
+            val c = flood(i, m, nextId++, w, h)
+            if (m == PINK) pinkComps.add(c) else greenComps.add(c)
+        }
+
+        // ---- self arrow (only meaningful while aiming / dimmed) ----
+        var arrow: Pt? = null
+        if (dim) {
+            var bestArea = 0
+            for (c in greenComps) {
+                val bw = c.w; val bh = c.h
+                if (bw < 10 * k || bw > 60 * k || bh < 10 * k || bh > 60 * k) continue
+                val asp = bw.toFloat() / bh
+                if (asp < 0.6f || asp > 1.7f) continue
+                val fill = c.area.toFloat() / (bw * bh)
+                if (fill < 0.35f || fill > 0.72f) continue
+                val third = max(1, bh / 3)
+                val top = maxRowWidth(c, c.minY, c.minY + third - 1, w)
+                val bot = maxRowWidth(c, c.maxY - third + 1, c.maxY, w)
+                if (bot > top * 0.5f) continue
+                if (c.area > bestArea) { bestArea = c.area; arrow = Pt(c.cx, c.cy) }
+            }
+        }
+
+        // ---- pink dots -> RANSAC parabola ----
+        val dots = ArrayList<Pt>()
+        val aMin = 3 * k * k
+        val aMax = 110 * k * k
+        val sMax = 16 * k + 1
+        for (c in pinkComps) {
+            if (c.area < max(2f, aMin) || c.area > aMax) continue
+            if (c.w > sMax || c.h > sMax) continue
+            val asp = c.w.toFloat() / c.h
+            if (asp < 0.5f || asp > 2.0f) continue
+            dots.add(Pt(c.cx, c.cy))
+        }
+        val chain = if (dots.size >= 5) fitChain(dots, arrow, dim, k) else null
+
+        // ---- wind direction from glyph position ----
+        var windDir = 0
+        var cyanCount = 0
+        if (!dim) {
+            val wr = windDirection(px, w, h, k)
+            windDir = wr.first
+            cyanCount = wr.second
+        }
+
+        return Result(w, h, medianV, dim, arrow, chain, windDir, cyanCount, dots.size)
+    }
+
+    private fun flood(start: Int, m: Int, id: Int, w: Int, h: Int): Comp {
+        val c = Comp()
+        c.id = id
+        c.minX = Int.MAX_VALUE; c.minY = Int.MAX_VALUE; c.maxX = -1; c.maxY = -1
+        var sp = 0
+        stack[sp++] = start
+        labels[start] = id
+        while (sp > 0) {
+            val i = stack[--sp]
+            val x = i % w
+            val y = i / w
+            c.area++; c.sumX += x; c.sumY += y
+            if (x < c.minX) c.minX = x
+            if (x > c.maxX) c.maxX = x
+            if (y < c.minY) c.minY = y
+            if (y > c.maxY) c.maxY = y
+            // 8-connectivity
+            for (dy in -1..1) {
+                val yy = y + dy
+                if (yy < 0 || yy >= h) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val xx = x + dx
+                    if (xx < 0 || xx >= w) continue
+                    val j = yy * w + xx
+                    if (labels[j] == 0 && mask[j].toInt() == m) {
+                        labels[j] = id
+                        if (sp < stack.size) stack[sp++] = j
+                    }
+                }
+            }
+            if (c.area > 20000) break // huge blobs are never what we look for
+        }
+        return c
+    }
+
+    private fun maxRowWidth(c: Comp, y0: Int, y1: Int, w: Int): Int {
+        var best = 0
+        for (y in max(y0, c.minY)..min(y1, c.maxY)) {
+            var cnt = 0
+            val row = y * w
+            for (x in c.minX..c.maxX) if (labels[row + x] == c.id) cnt++
+            if (cnt > best) best = cnt
+        }
+        return best
+    }
+
+    /** Least-squares quadratic y = a x^2 + b x + c. Returns null if degenerate. */
+    private fun polyfit2(xs: DoubleArray, ys: DoubleArray, idx: IntArray, cnt: Int): DoubleArray? {
+        // centre x for numerical stability
+        var mean = 0.0
+        for (t in 0 until cnt) mean += xs[idx[t]]
+        mean /= cnt
+        var s0 = 0.0; var s1 = 0.0; var s2 = 0.0; var s3 = 0.0; var s4 = 0.0
+        var t0 = 0.0; var t1 = 0.0; var t2 = 0.0
+        for (t in 0 until cnt) {
+            val x = xs[idx[t]] - mean
+            val y = ys[idx[t]]
+            val x2 = x * x
+            s0 += 1.0; s1 += x; s2 += x2; s3 += x2 * x; s4 += x2 * x2
+            t0 += y; t1 += x * y; t2 += x2 * y
+        }
+        // Solve [[s4 s3 s2][s3 s2 s1][s2 s1 s0]] [A B C] = [t2 t1 t0]
+        val det = s4 * (s2 * s0 - s1 * s1) - s3 * (s3 * s0 - s1 * s2) + s2 * (s3 * s1 - s2 * s2)
+        if (abs(det) < 1e-9) return null
+        val dA = t2 * (s2 * s0 - s1 * s1) - s3 * (t1 * s0 - s1 * t0) + s2 * (t1 * s1 - s2 * t0)
+        val dB = s4 * (t1 * s0 - t0 * s1) - t2 * (s3 * s0 - s1 * s2) + s2 * (s3 * t0 - t1 * s2)
+        val dC = s4 * (s2 * t0 - s1 * t1) - s3 * (s3 * t0 - s1 * t2) + t2 * (s3 * s1 - s2 * s2)
+        val aa = dA / det
+        val bb = dB / det
+        val cc = dC / det
+        // un-centre: y = aa (x-m)^2 + bb (x-m) + cc
+        return doubleArrayOf(aa, bb - 2 * aa * mean, aa * mean * mean - bb * mean + cc)
+    }
+
+    private fun fitChain(dots: List<Pt>, arrow: Pt?, dim: Boolean, k: Float): Chain? {
+        val m = min(dots.size, 400)
+        val xs = DoubleArray(m) { dots[it].x.toDouble() }
+        val ys = DoubleArray(m) { dots[it].y.toDouble() }
+        val rnd = Random(frameCounter)
+        val tol = 5.0 * k + 1.0
+        val aLo = 0.0002 / k
+        val aHi = 0.05 / k
+        val sample = IntArray(3)
+        val inl = IntArray(m)
+        var bestInl: IntArray? = null
+        var bestCnt = 0
+
+        repeat(320) {
+            sample[0] = rnd.nextInt(m)
+            sample[1] = rnd.nextInt(m)
+            sample[2] = rnd.nextInt(m)
+            if (sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2]) return@repeat
+            val x0 = xs[sample[0]]; val x1 = xs[sample[1]]; val x2 = xs[sample[2]]
+            if (abs(x0 - x1) < 1.0 || abs(x1 - x2) < 1.0 || abs(x0 - x2) < 1.0) return@repeat
+            val co = polyfit2(xs, ys, sample, 3) ?: return@repeat
+            if (co[0] <= aLo || co[0] > aHi) return@repeat
+            var cnt = 0
+            for (i in 0 until m) {
+                val py = (co[0] * xs[i] + co[1]) * xs[i] + co[2]
+                if (abs(py - ys[i]) < tol) inl[cnt++] = i
+            }
+            if (cnt < 5 || cnt <= bestCnt) return@repeat
+            if (!chainLooksValid(xs, ys, inl, cnt, arrow, dim, k)) return@repeat
+            bestCnt = cnt
+            bestInl = inl.copyOf(cnt)
+        }
+
+        val chosen = bestInl ?: return null
+        val co = polyfit2(xs, ys, chosen, chosen.size) ?: return null
+        if (co[0] <= 0) return null
+        val sorted = chosen.sortedBy { xs[it] }
+        val pts = sorted.map { Pt(xs[it].toFloat(), ys[it].toFloat()) }
+        val first = pts.first()
+        val last = pts.last()
+
+        val near: Pt
+        val far: Pt
+        if (arrow != null) {
+            val d1 = hypot((first.x - arrow.x).toDouble(), (first.y - arrow.y).toDouble())
+            val d2 = hypot((last.x - arrow.x).toDouble(), (last.y - arrow.y).toDouble())
+            if (d1 <= d2) { near = first; far = last } else { near = last; far = first }
+        } else {
+            // The preview starts at the muzzle and fades near the apex, so the launch end
+            // is the one farther from the parabola vertex.
+            val xv = -co[1] / (2 * co[0])
+            if (abs(first.x - xv) >= abs(last.x - xv)) { near = first; far = last } else { near = last; far = first }
+        }
+
+        val dxs = DoubleArray(pts.size - 1) { abs(pts[it + 1].x - pts[it].x).toDouble() }
+        dxs.sort()
+        val dxStep = max(1.0, dxs[dxs.size / 2])
+        return Chain(co[0], co[1], co[2], pts, near, far, dxStep)
+    }
+
+    private fun chainLooksValid(
+        xs: DoubleArray, ys: DoubleArray, inl: IntArray, cnt: Int,
+        arrow: Pt?, dim: Boolean, k: Float
+    ): Boolean {
+        val order = (0 until cnt).sortedBy { xs[inl[it]] }
+        val d = DoubleArray(cnt - 1)
+        for (t in 0 until cnt - 1) {
+            val a = inl[order[t]]; val b = inl[order[t + 1]]
+            d[t] = hypot(xs[b] - xs[a], ys[b] - ys[a])
+        }
+        val sortedD = d.sortedArray()
+        val md = sortedD[sortedD.size / 2]
+        if (md < 7 * k || md > 48 * k) return false
+        if (sortedD.last() > 2.7 * md || sortedD.first() < 0.35 * md) return false
+        val span = xs[inl[order.last()]] - xs[inl[order.first()]]
+        if (span < 60 * k) return false
+        var near = false
+        if (arrow != null) {
+            var dmin = Double.MAX_VALUE
+            for (t in 0 until cnt) {
+                val i = inl[t]
+                val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
+                if (dd < dmin) dmin = dd
+            }
+            near = dmin <= 150 * k
+        }
+        return near || (dim && cnt >= 7)
+    }
+
+    /** Returns (direction, cyanPixelCount). */
+    private fun windDirection(px: IntArray, w: Int, h: Int, k: Float): Pair<Int, Int> {
+        val x0 = (w * WIND_X0).toInt(); val x1 = (w * WIND_X1).toInt()
+        val y0 = (h * WIND_Y0).toInt(); val y1 = (h * WIND_Y1).toInt()
+        var cyanCnt = 0; var cyanSx = 0L; var cyanSy = 0L
+        val vHist = IntArray(256)
+        var total = 0
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val p = px[y * w + x]
+            val r = p and 0xFF; val g = (p shr 8) and 0xFF; val b = (p shr 16) and 0xFF
+            val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
+            vHist[mx]++; total++
+            if (mx < 64) continue
+            val s = (mx - mn).toFloat() / mx
+            if (s < 0.25f) continue
+            val hu = hue(r, g, b, mx, mn)
+            if (hu in 150f..205f) { cyanCnt++; cyanSx += x; cyanSy += y }
+        }
+        if (cyanCnt < max(8f, 25 * k * k)) return Pair(0, cyanCnt)
+        val cx = cyanSx.toFloat() / cyanCnt
+        val cy = cyanSy.toFloat() / cyanCnt
+        // adaptive white threshold = 78% of the 99.5th percentile brightness
+        var acc = 0; var p995 = 255
+        for (i in 255 downTo 0) { acc += vHist[i]; if (acc >= total * 0.005) { p995 = i; break } }
+        val vt = max((0.36f * 255).toInt(), (0.78f * p995).toInt())
+        // digits: white pixels on the same text row as the arrow, near it horizontally
+        var wCnt = 0; var wSx = 0L
+        val rowTol = 16 * k
+        val colTol = 110 * k
+        for (y in y0 until y1) {
+            if (abs(y - cy) > rowTol) continue
+            for (x in x0 until x1) {
+                if (abs(x - cx) > colTol) continue
+                val p = px[y * w + x]
+                val r = p and 0xFF; val g = (p shr 8) and 0xFF; val b = (p shr 16) and 0xFF
+                val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
+                if (mx < vt) continue
+                if ((mx - mn).toFloat() / mx > 0.25f) continue
+                wCnt++; wSx += x
+            }
+        }
+        if (wCnt < 12 * k * k) return Pair(0, cyanCnt)
+        val wx = wSx.toFloat() / wCnt
+        return Pair(if (cx < wx) -1 else 1, cyanCnt)
+    }
+}
