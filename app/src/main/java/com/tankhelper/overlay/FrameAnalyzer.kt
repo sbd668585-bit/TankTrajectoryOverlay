@@ -78,7 +78,7 @@ class FrameAnalyzer {
         return h
     }
 
-    fun analyze(px: IntArray, w: Int, h: Int): Result {
+    fun analyze(px: IntArray, w: Int, h: Int, selfX: Float = -1f, selfY: Float = -1f): Result {
         frameCounter++
         val n = w * h
         if (mask.size < n) {
@@ -139,7 +139,7 @@ class FrameAnalyzer {
                 if (asp < 0.45f || asp > 2.2f) continue
                 dots.add(Pt(c.cx, c.cy))
             }
-            if (dots.size >= 5) fitChain(dots, k) else null
+            if (dots.size >= 5) fitChain(dots, k, selfX, selfY) else null
         } else {
             null
         }
@@ -216,10 +216,11 @@ class FrameAnalyzer {
         return doubleArrayOf(aa, bb - 2 * aa * mean, aa * mean * mean - bb * mean + cc)
     }
 
-    private fun fitChain(dots: List<Pt>, k: Float): Chain? {
+    private fun fitChain(dots: List<Pt>, k: Float, selfX: Float, selfY: Float): Chain? {
         val m = min(dots.size, 400)
         val xs = DoubleArray(m) { dots[it].x.toDouble() }
         val ys = DoubleArray(m) { dots[it].y.toDouble() }
+        val hasSelf = selfX >= 0f && selfY >= 0f
         val rnd = Random(frameCounter)
         val tol = 6.5 * k + 1.0
         val aLo = 0.00008 / k
@@ -227,9 +228,9 @@ class FrameAnalyzer {
         val sample = IntArray(3)
         val inl = IntArray(m)
         var bestInl: IntArray? = null
-        var bestScore = -1.0
+        var bestScore = -1e9
 
-        repeat(600) {
+        repeat(650) {
             sample[0] = rnd.nextInt(m)
             sample[1] = rnd.nextInt(m)
             sample[2] = rnd.nextInt(m)
@@ -241,18 +242,25 @@ class FrameAnalyzer {
             var cnt = 0
             var minX = Double.MAX_VALUE
             var maxX = -Double.MAX_VALUE
+            var dSelf = Double.MAX_VALUE
             for (i in 0 until m) {
                 val py = (co[0] * xs[i] + co[1]) * xs[i] + co[2]
                 if (abs(py - ys[i]) < tol) {
                     inl[cnt++] = i
                     if (xs[i] < minX) minX = xs[i]
                     if (xs[i] > maxX) maxX = xs[i]
+                    if (hasSelf) {
+                        val dd = hypot(xs[i] - selfX, ys[i] - selfY)
+                        if (dd < dSelf) dSelf = dd
+                    }
                 }
             }
             if (cnt < 5) return@repeat
             val span = maxX - minX
-            if (span < 55.0 * k) return@repeat
-            // Score strictly rewards the LONGEST, MOST COMPLETE dot arc (eliminates 4-dot wobble!)
+            if (span < 50.0 * k) return@repeat
+            // HARD ANCHOR to nickname-locked self tank position:
+            // eliminates explosions, enemy pink tanks, and stray UI text completely!
+            if (hasSelf && dSelf > 155.0 * k) return@repeat
             val score = cnt * 12.0 + (span / (25.0 * k))
             if (score <= bestScore) return@repeat
             if (!chainLooksValid(xs, ys, inl, cnt, k)) return@repeat
@@ -268,15 +276,16 @@ class FrameAnalyzer {
         val first = pts.first()
         val last = pts.last()
 
-        // Launch end (muzzle) is always the end farther from the parabola vertex, since the game
-        // draws the preview from the tank barrel and fades out near/just past the apex.
-        val xv = -co[1] / (2 * co[0])
         val near: Pt
         val far: Pt
-        if (abs(first.x - xv) >= abs(last.x - xv)) {
-            near = first; far = last
+        if (hasSelf) {
+            // Use the verified self tank position to pick launch end (muzzle) deterministically!
+            val d1 = hypot((first.x - selfX).toDouble(), (first.y - selfY).toDouble())
+            val d2 = hypot((last.x - selfX).toDouble(), (last.y - selfY).toDouble())
+            if (d1 <= d2) { near = first; far = last } else { near = last; far = first }
         } else {
-            near = last; far = first
+            val xv = -co[1] / (2 * co[0])
+            if (abs(first.x - xv) >= abs(last.x - xv)) { near = first; far = last } else { near = last; far = first }
         }
 
         val dxs = DoubleArray(pts.size - 1) { abs(pts[it + 1].x - pts[it].x).toDouble() }

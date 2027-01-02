@@ -854,7 +854,7 @@ class OverlayService : Service() {
             canvasView.autoDots = null
         }
 
-        val selfFresh = selfPosX >= 0f && selfPosW > 0 && (SystemClock.uptimeMillis() - lastSelfFoundAt < 4000L)
+        val selfFresh = selfPosX >= 0f && selfPosW > 0 && (SystemClock.uptimeMillis() - lastSelfFoundAt < 6000L)
         canvasView.selfMarker = if (selfFresh) {
             floatArrayOf(selfPosX * screenW / selfPosW - offX, selfPosY * screenH / selfPosH - offY)
         } else null

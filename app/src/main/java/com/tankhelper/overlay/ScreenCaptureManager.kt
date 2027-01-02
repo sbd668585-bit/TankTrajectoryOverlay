@@ -64,6 +64,9 @@ class ScreenCaptureManager(
     @Volatile var intervalMs = 150L
     @Volatile var ocrEnabled = true
     @Volatile var selfNickname = "你这瓜保熟吗"
+    @Volatile private var knownSelfX = -1f
+    @Volatile private var knownSelfY = -1f
+    @Volatile private var knownSelfAt = 0L
 
     private val projCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -161,7 +164,10 @@ class ScreenCaptureManager(
                 ib.get(pixels, y * w, w)
             }
 
-            val res = analyzer.analyze(pixels, w, h)
+            val selfFresh = knownSelfX >= 0f && (now - knownSelfAt) < 6000L
+            val sxArg = if (selfFresh) knownSelfX else -1f
+            val syArg = if (selfFresh) knownSelfY else -1f
+            val res = analyzer.analyze(pixels, w, h, sxArg, syArg)
             intervalMs = if (res.dim) 65L else 190L
             main.post { if (!released) onFrame(res) }
 
@@ -254,6 +260,9 @@ class ScreenCaptureManager(
                                 // Tank body sits just above its name label
                                 val cx = x0 + box.exactCenterX()
                                 val cy = y0 + box.top - h * 0.055f
+                                knownSelfX = cx
+                                knownSelfY = cy
+                                knownSelfAt = SystemClock.uptimeMillis()
                                 onSelfNameFound(cx, cy, w, h)
                                 return@addOnSuccessListener
                             }
