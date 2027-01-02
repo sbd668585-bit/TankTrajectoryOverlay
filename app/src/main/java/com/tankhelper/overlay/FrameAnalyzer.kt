@@ -176,7 +176,7 @@ class FrameAnalyzer {
             if (asp < 0.5f || asp > 2.0f) continue
             dots.add(Pt(c.cx, c.cy))
         }
-        val chain = if (dots.size >= 5) fitChain(dots, arrow, dim, k) else null
+        val chain = if (dots.size >= 6) fitChain(dots, arrow, dim, k) else null
 
         // ---- wind direction from glyph position ----
         var windDir = 0
@@ -272,29 +272,40 @@ class FrameAnalyzer {
         val rnd = Random(frameCounter)
         val tol = 5.0 * k + 1.0
         val aLo = 0.0002 / k
-        val aHi = 0.05 / k
+        val aHi = 0.015 / k
         val sample = IntArray(3)
         val inl = IntArray(m)
         var bestInl: IntArray? = null
-        var bestCnt = 0
+        var bestScore = -1.0
 
-        repeat(320) {
+        val trials = if (dim) 550 else 280
+        repeat(trials) {
             sample[0] = rnd.nextInt(m)
             sample[1] = rnd.nextInt(m)
             sample[2] = rnd.nextInt(m)
             if (sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2]) return@repeat
             val x0 = xs[sample[0]]; val x1 = xs[sample[1]]; val x2 = xs[sample[2]]
-            if (abs(x0 - x1) < 1.0 || abs(x1 - x2) < 1.0 || abs(x0 - x2) < 1.0) return@repeat
+            if (abs(x0 - x1) < 8.0 * k || abs(x1 - x2) < 8.0 * k || abs(x0 - x2) < 8.0 * k) return@repeat
             val co = polyfit2(xs, ys, sample, 3) ?: return@repeat
             if (co[0] <= aLo || co[0] > aHi) return@repeat
             var cnt = 0
+            var minX = Double.MAX_VALUE
+            var maxX = -Double.MAX_VALUE
             for (i in 0 until m) {
                 val py = (co[0] * xs[i] + co[1]) * xs[i] + co[2]
-                if (abs(py - ys[i]) < tol) inl[cnt++] = i
+                if (abs(py - ys[i]) < tol) {
+                    inl[cnt++] = i
+                    if (xs[i] < minX) minX = xs[i]
+                    if (xs[i] > maxX) maxX = xs[i]
+                }
             }
-            if (cnt < 5 || cnt <= bestCnt) return@repeat
+            if (cnt < 6) return@repeat
+            val span = maxX - minX
+            if (span < 95 * k) return@repeat
+            val score = cnt * 10.0 + (span / (35.0 * k))
+            if (score <= bestScore) return@repeat
             if (!chainLooksValid(xs, ys, inl, cnt, arrow, dim, k)) return@repeat
-            bestCnt = cnt
+            bestScore = score
             bestInl = inl.copyOf(cnt)
         }
 
@@ -340,7 +351,7 @@ class FrameAnalyzer {
         if (md < 7 * k || md > 48 * k) return false
         if (sortedD.last() > 2.7 * md || sortedD.first() < 0.35 * md) return false
         val span = xs[inl[order.last()]] - xs[inl[order.first()]]
-        if (span < 60 * k) return false
+        if (span < 95 * k) return false
         var near = false
         if (arrow != null) {
             var dmin = Double.MAX_VALUE
@@ -349,54 +360,34 @@ class FrameAnalyzer {
                 val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
                 if (dd < dmin) dmin = dd
             }
-            near = dmin <= 150 * k
+            near = dmin <= 180 * k
         }
-        return near || (dim && cnt >= 7)
+        return near || (dim && cnt >= 8)
     }
 
-    /** Returns (direction, cyanPixelCount). */
+    /** Returns (direction, cyanPixelCount). Uses cyan arrow position relative to HUD center (immune to bright moons/clouds). */
     private fun windDirection(px: IntArray, w: Int, h: Int, k: Float): Pair<Int, Int> {
         val x0 = (w * WIND_X0).toInt(); val x1 = (w * WIND_X1).toInt()
         val y0 = (h * WIND_Y0).toInt(); val y1 = (h * WIND_Y1).toInt()
-        var cyanCnt = 0; var cyanSx = 0L; var cyanSy = 0L
-        val vHist = IntArray(256)
-        var total = 0
+        var cyanCnt = 0; var cyanSx = 0L
         for (y in y0 until y1) for (x in x0 until x1) {
             val p = px[y * w + x]
             val r = p and 0xFF; val g = (p shr 8) and 0xFF; val b = (p shr 16) and 0xFF
             val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
-            vHist[mx]++; total++
             if (mx < 64) continue
             val s = (mx - mn).toFloat() / mx
             if (s < 0.25f) continue
             val hu = hue(r, g, b, mx, mn)
-            if (hu in 150f..205f) { cyanCnt++; cyanSx += x; cyanSy += y }
+            if (hu in 150f..205f) { cyanCnt++; cyanSx += x }
         }
         if (cyanCnt < max(8f, 25 * k * k)) return Pair(0, cyanCnt)
         val cx = cyanSx.toFloat() / cyanCnt
-        val cy = cyanSy.toFloat() / cyanCnt
-        // adaptive white threshold = 78% of the 99.5th percentile brightness
-        var acc = 0; var p995 = 255
-        for (i in 255 downTo 0) { acc += vHist[i]; if (acc >= total * 0.005) { p995 = i; break } }
-        val vt = max((0.36f * 255).toInt(), (0.78f * p995).toInt())
-        // digits: white pixels on the same text row as the arrow, near it horizontally
-        var wCnt = 0; var wSx = 0L
-        val rowTol = 16 * k
-        val colTol = 110 * k
-        for (y in y0 until y1) {
-            if (abs(y - cy) > rowTol) continue
-            for (x in x0 until x1) {
-                if (abs(x - cx) > colTol) continue
-                val p = px[y * w + x]
-                val r = p and 0xFF; val g = (p shr 8) and 0xFF; val b = (p shr 16) and 0xFF
-                val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
-                if (mx < vt) continue
-                if ((mx - mn).toFloat() / mx > 0.25f) continue
-                wCnt++; wSx += x
-            }
+        val hudMidX = w * 0.5f
+        val dir = when {
+            cx < hudMidX - 4f * k -> -1
+            cx > hudMidX + 4f * k -> 1
+            else -> 0
         }
-        if (wCnt < 12 * k * k) return Pair(0, cyanCnt)
-        val wx = wSx.toFloat() / wCnt
-        return Pair(if (cx < wx) -1 else 1, cyanCnt)
+        return Pair(dir, cyanCnt)
     }
 }

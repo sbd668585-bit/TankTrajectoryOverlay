@@ -141,9 +141,11 @@ class ScreenCaptureManager(
             }
 
             val res = analyzer.analyze(pixels, w, h)
+            // Faster cadence while aiming so the extended parabola tracks the drag smoothly; slower when idle to save battery.
+            intervalMs = if (res.dim) 65L else 190L
             main.post { if (!released) onFrame(res) }
 
-            if (ocrEnabled && !res.dim && !ocrBusy && now - lastOcr > 650) {
+            if (ocrEnabled && !res.dim && !ocrBusy && now - lastOcr > 550) {
                 lastOcr = now
                 runWindOcr(w, h, res.windDir)
             }

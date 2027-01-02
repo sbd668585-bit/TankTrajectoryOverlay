@@ -90,10 +90,11 @@ class OverlayService : Service() {
     private lateinit var btnMode: Button
     private lateinit var btnAutoWind: Button
     private lateinit var btnLockPins: Button
+    private lateinit var btnToggleExpand: Button
 
     private var mode = MODE_SOLVE
     private var pinsLocked = false
-    private var expanded = true
+    private var expanded = false
     private var windScreen = 0.0
     private var angleDeg = 45.0
     private var manualPower = 70.0
@@ -231,7 +232,8 @@ class OverlayService : Service() {
             capture = mgr
             isCapturing = true
             mode = MODE_AUTO
-            toast("自动识别已开启：切到游戏开始瞄准即可")
+            expanded = false
+            toast("自动识别已开启：已收起为迷你条，点「展开」可调设置")
         } catch (e: Exception) {
             toast("开启屏幕识别失败：${e.javaClass.simpleName}")
             stopCapture()
@@ -264,11 +266,11 @@ class OverlayService : Service() {
         r.chain?.let {
             lastChain = it; lastChainW = r.width; lastChainH = r.height; lastChainAt = now
         }
-        if (r.chain == null && now - lastChainAt > 900) lastChain = null
+        if (r.chain == null && now - lastChainAt > 260) lastChain = null
         r.selfArrow?.let {
             lastSelf = it; lastSelfW = r.width; lastSelfH = r.height; lastSelfAt = now
         }
-        if (r.selfArrow == null && now - lastSelfAt > 1500) lastSelf = null
+        if ((r.selfArrow == null && now - lastSelfAt > 260) || (!r.dim && r.chain == null)) lastSelf = null
         if (!r.dim && r.windDir != 0) lastGlyphDir = r.windDir
 
         // Auto-snap the manual "我方" pin to the launch point (muzzle) or the ▼ marker
@@ -546,7 +548,7 @@ class OverlayService : Service() {
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val btnToggleExpand = makeChipButton("收起") {}
+        btnToggleExpand = makeChipButton(if (expanded) "收起" else "展开") {}
         btnToggleExpand.setOnClickListener {
             expanded = !expanded
             expandedBody.visibility = if (expanded) View.VISIBLE else View.GONE
@@ -576,6 +578,7 @@ class OverlayService : Service() {
         expandedBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, 0)
+            visibility = if (expanded) View.VISIBLE else View.GONE
         }
 
         statusLabel = smallText("识别：未开启").apply { setTextColor(Color.parseColor("#FFCBD5E1")) }
@@ -694,15 +697,15 @@ class OverlayService : Service() {
         controlRoot.addView(expandedBody)
 
         controlLp = WindowManager.LayoutParams(
-            dp(228),
+            dp(208),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(10)
-            y = dp(42)
+            x = dp(8)
+            y = dp(46)
         }
         wm.addView(controlRoot, controlLp)
     }
@@ -719,6 +722,8 @@ class OverlayService : Service() {
         manualBody.visibility = if (mode == MODE_AUTO) View.GONE else View.VISIBLE
         powerRow.visibility = if (mode == MODE_FORWARD) View.VISIBLE else View.GONE
         btnLockPins.text = if (pinsLocked) "解锁标点" else "锁定标点"
+        expandedBody.visibility = if (expanded) View.VISIBLE else View.GONE
+        btnToggleExpand.text = if (expanded) "收起" else "展开"
         val pinsVisible = mode != MODE_AUTO && !pinsLocked
         val vis = if (pinsVisible) View.VISIBLE else View.GONE
         tankPin.visibility = vis
@@ -755,7 +760,7 @@ class OverlayService : Service() {
             else -> "← ${String.format("%.1f", abs(windScreen))}"
         }
         windLabel.text = "风速: $windDirText" + if (windAutoText.isNotEmpty()) " ($windAutoText)" else ""
-        kLabel.text = "弹道风修正: ${String.format("%.3f", autoWindK)}  (0=完全信任游戏虚线)"
+        kLabel.text = "风偏修正: ${String.format("%.3f", autoWindK)}"
         angleLabel.text = "仰角: ${angleDeg.roundToInt()}°"
         powerLabel.text = "力度: ${manualPower.roundToInt()}"
 
@@ -790,8 +795,9 @@ class OverlayService : Service() {
 
         if (mode == MODE_AUTO) {
             canvasView.showManual = false
-            canvasView.autoLabel = if (ch == null) "自动模式：按住拖动瞄准，出现粉色虚线后自动延长" else null
-            headerTitle.text = "自动 · 风 $windDirText"
+            canvasView.autoLabel = null // keep battlefield clean; status lives in the mini header bar
+            val dotState = lastChain?.let { " · 线${it.dots.size}" } ?: ""
+            headerTitle.text = "自动 · 风$windDirText$dotState"
             canvasView.invalidate()
             return
         }
