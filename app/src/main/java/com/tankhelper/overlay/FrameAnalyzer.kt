@@ -46,6 +46,7 @@ class FrameAnalyzer {
         val dim: Boolean,
         val selfArrow: Pt?,
         val chain: Chain?,
+        val enemies: List<Pt>,  // detected enemy tank centers (above red HP bars)
         val windDir: Int,       // -1 = blowing left, +1 = blowing right, 0 = unknown
         val windCyanPx: Int,
         val pinkCandidates: Int
@@ -68,6 +69,7 @@ class FrameAnalyzer {
     companion object {
         private const val PINK: Int = 1
         private const val GREEN: Int = 2
+        private const val RED_BAR: Int = 3
         const val WIND_X0 = 0.40f
         const val WIND_X1 = 0.60f
         const val WIND_Y0 = 0.16f
@@ -122,6 +124,10 @@ class FrameAnalyzer {
                     } else if (s >= 0.52f && g == mx && mx >= 128 && y < yBottomGreen) {
                         val hu = hue(r, g, b, mx, mn)
                         if (hu in 65f..150f) m = GREEN
+                    } else if (s >= 0.58f && r == mx && mx >= 115 && y < yBottomGreen) {
+                        // Bright pure red HP bars underneath enemy tanks (excludes pinkish-magenta preview dots)
+                        val hu = hue(r, g, b, mx, mn)
+                        if (hu <= 10f || hu >= 352f) m = RED_BAR
                     }
                 }
                 mask[row + x] = m.toByte()
@@ -137,12 +143,17 @@ class FrameAnalyzer {
         // ---- connected components ----
         val pinkComps = ArrayList<Comp>()
         val greenComps = ArrayList<Comp>()
+        val redComps = ArrayList<Comp>()
         var nextId = 1
         for (i in 0 until n) {
             val m = mask[i].toInt()
             if (m == 0 || labels[i] != 0) continue
             val c = flood(i, m, nextId++, w, h)
-            if (m == PINK) pinkComps.add(c) else greenComps.add(c)
+            when (m) {
+                PINK -> pinkComps.add(c)
+                GREEN -> greenComps.add(c)
+                RED_BAR -> redComps.add(c)
+            }
         }
 
         // ---- self arrow (only meaningful while aiming / dimmed) ----
@@ -164,19 +175,37 @@ class FrameAnalyzer {
             }
         }
 
-        // ---- pink dots -> RANSAC parabola ----
+        // ---- pink dots -> RANSAC parabola (supports close-range arcs with >=4 dots near self arrow) ----
         val dots = ArrayList<Pt>()
-        val aMin = 3 * k * k
-        val aMax = 110 * k * k
-        val sMax = 16 * k + 1
+        val aMin = 2.5f * k * k
+        val aMax = 130f * k * k
+        val sMax = 18f * k + 1f
         for (c in pinkComps) {
             if (c.area < max(2f, aMin) || c.area > aMax) continue
             if (c.w > sMax || c.h > sMax) continue
             val asp = c.w.toFloat() / c.h
-            if (asp < 0.5f || asp > 2.0f) continue
+            if (asp < 0.45f || asp > 2.2f) continue
             dots.add(Pt(c.cx, c.cy))
         }
-        val chain = if (dots.size >= 6) fitChain(dots, arrow, dim, k) else null
+        val chain = if (dots.size >= 4) fitChain(dots, arrow, dim, k) else null
+
+        // ---- enemy tank centers from red HP bars (only while aiming) ----
+        val enemies = ArrayList<Pt>()
+        if (dim) {
+            for (c in redComps) {
+                val bw = c.w; val bh = c.h
+                if (bw < 22 * k || bw > 110 * k || bh < 2 || bh > 14 * k) continue
+                val asp = bw.toFloat() / bh
+                if (asp < 2.8f) continue
+                val fill = c.area.toFloat() / (bw * bh)
+                if (fill < 0.45f) continue
+                // Skip self area if overlapping
+                val ex = c.cx
+                val ey = c.cy - 28f * k
+                if (arrow != null && hypot((ex - arrow.x).toDouble(), (ey - arrow.y).toDouble()) < 55.0 * k) continue
+                enemies.add(Pt(ex, ey))
+            }
+        }
 
         // ---- wind direction from glyph position ----
         var windDir = 0
@@ -187,7 +216,7 @@ class FrameAnalyzer {
             cyanCount = wr.second
         }
 
-        return Result(w, h, medianV, dim, arrow, chain, windDir, cyanCount, dots.size)
+        return Result(w, h, medianV, dim, arrow, chain, enemies, windDir, cyanCount, dots.size)
     }
 
     private fun flood(start: Int, m: Int, id: Int, w: Int, h: Int): Comp {
@@ -270,22 +299,25 @@ class FrameAnalyzer {
         val xs = DoubleArray(m) { dots[it].x.toDouble() }
         val ys = DoubleArray(m) { dots[it].y.toDouble() }
         val rnd = Random(frameCounter)
-        val tol = 5.0 * k + 1.0
+        val tol = 5.5 * k + 1.0
         val aLo = 0.0002 / k
-        val aHi = 0.015 / k
+        // Allow tighter curvature when close to our own green arrow (close-range lob shots)
+        val aHi = if (arrow != null) 0.048 / k else 0.015 / k
+        val minSpan = if (arrow != null) 38.0 * k else 95.0 * k
+        val minDots = if (arrow != null) 4 else 7
         val sample = IntArray(3)
         val inl = IntArray(m)
         var bestInl: IntArray? = null
         var bestScore = -1.0
 
-        val trials = if (dim) 550 else 280
+        val trials = if (dim) 600 else 280
         repeat(trials) {
             sample[0] = rnd.nextInt(m)
             sample[1] = rnd.nextInt(m)
             sample[2] = rnd.nextInt(m)
             if (sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2]) return@repeat
             val x0 = xs[sample[0]]; val x1 = xs[sample[1]]; val x2 = xs[sample[2]]
-            if (abs(x0 - x1) < 8.0 * k || abs(x1 - x2) < 8.0 * k || abs(x0 - x2) < 8.0 * k) return@repeat
+            if (abs(x0 - x1) < 4.0 * k || abs(x1 - x2) < 4.0 * k || abs(x0 - x2) < 4.0 * k) return@repeat
             val co = polyfit2(xs, ys, sample, 3) ?: return@repeat
             if (co[0] <= aLo || co[0] > aHi) return@repeat
             var cnt = 0
@@ -299,9 +331,9 @@ class FrameAnalyzer {
                     if (xs[i] > maxX) maxX = xs[i]
                 }
             }
-            if (cnt < 6) return@repeat
+            if (cnt < minDots) return@repeat
             val span = maxX - minX
-            if (span < 95 * k) return@repeat
+            if (span < minSpan) return@repeat
             val score = cnt * 10.0 + (span / (35.0 * k))
             if (score <= bestScore) return@repeat
             if (!chainLooksValid(xs, ys, inl, cnt, arrow, dim, k)) return@repeat
@@ -348,10 +380,9 @@ class FrameAnalyzer {
         }
         val sortedD = d.sortedArray()
         val md = sortedD[sortedD.size / 2]
-        if (md < 7 * k || md > 48 * k) return false
-        if (sortedD.last() > 2.7 * md || sortedD.first() < 0.35 * md) return false
+        if (md < 5 * k || md > 48 * k) return false
+        if (sortedD.last() > 2.9 * md || sortedD.first() < 0.30 * md) return false
         val span = xs[inl[order.last()]] - xs[inl[order.first()]]
-        if (span < 95 * k) return false
         var near = false
         if (arrow != null) {
             var dmin = Double.MAX_VALUE
@@ -360,9 +391,9 @@ class FrameAnalyzer {
                 val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
                 if (dd < dmin) dmin = dd
             }
-            near = dmin <= 180 * k
+            near = dmin <= 190 * k
         }
-        return near || (dim && cnt >= 8)
+        return if (near) (cnt >= 4 && span >= 38 * k) else (dim && cnt >= 8 && span >= 95 * k)
     }
 
     /** Returns (direction, cyanPixelCount). Uses cyan arrow position relative to HUD center (immune to bright moons/clouds). */

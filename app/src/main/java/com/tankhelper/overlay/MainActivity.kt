@@ -60,7 +60,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         root.addView(TextView(this).apply {
-            text = "弹道悬浮尺 v3.2 双线风偏版"
+            text = "弹道悬浮尺 v3.3 丝滑锁定版"
             textSize = 23f
             paint.isFakeBoldText = true
         })
@@ -145,8 +145,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         etAutoK = addField(
-            "【自动模式】风偏辅助线强度（默认 0.035，0=关闭蓝虚线辅助；可按顺/逆风实际偏移微调 0.01~0.08）",
-            prefs.getFloat(OverlayService.KEY_AUTO_WIND_K, 0.035f)
+            "【自动模式】风偏辅助线强度（默认 0.022，0=关闭蓝虚线辅助；可按顺/逆风实际偏移微调 0.01~0.08）",
+            prefs.getFloat(OverlayService.KEY_AUTO_WIND_K, 0.022f)
         )
         etMaxRange = addField("【手动模式】满力最大射程 (45° / 100力 / 无风)", prefs.getFloat(OverlayService.KEY_MAX_RANGE, 100f))
         etWindFactor = addField("【手动模式】风力影响系数 k_w", prefs.getFloat(OverlayService.KEY_WIND_FACTOR, 0.035f))
@@ -210,7 +210,7 @@ class MainActivity : AppCompatActivity() {
         val maxRange = etMaxRange.text.toString().toFloatOrNull()?.coerceIn(40f, 300f) ?: 100f
         val windFactor = etWindFactor.text.toString().toFloatOrNull()?.coerceIn(0.005f, 0.2f) ?: 0.035f
         val unitsWidth = etUnitsWidth.text.toString().toFloatOrNull()?.coerceIn(20f, 300f) ?: 100f
-        val autoK = etAutoK.text.toString().toFloatOrNull()?.coerceIn(0f, 0.1f) ?: 0.035f
+        val autoK = etAutoK.text.toString().toFloatOrNull()?.coerceIn(0f, 0.1f) ?: 0.022f
         prefs.edit()
             .putFloat(OverlayService.KEY_MAX_RANGE, maxRange)
             .putFloat(OverlayService.KEY_WIND_FACTOR, windFactor)
