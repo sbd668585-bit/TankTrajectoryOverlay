@@ -117,10 +117,6 @@ class OverlayService : Service() {
     private var lastChainW = 0
     private var lastChainH = 0
     private var lastChainAt = 0L
-    private var lastSelf: FrameAnalyzer.Pt? = null
-    private var lastSelfAt = 0L
-    private var lastSelfW = 0
-    private var lastSelfH = 0
     private var lastGlyphDir = 0
     private var pendingWind: Double? = null
     private var windAutoText = ""
@@ -187,7 +183,6 @@ class OverlayService : Service() {
             safeUpdate(targetPin, targetPinLp)
             safeUpdate(controlRoot, controlLp)
             lastChain = null
-            lastSelf = null
             recalculateAndDraw()
         }
     }
@@ -245,7 +240,6 @@ class OverlayService : Service() {
         capture = null
         isCapturing = false
         lastChain = null
-        lastSelf = null
         lastResult = null
         if (::controlRoot.isInitialized) {
             if (mode == MODE_AUTO) mode = MODE_SOLVE
@@ -264,12 +258,12 @@ class OverlayService : Service() {
         val now = SystemClock.uptimeMillis()
         lastResult = r
         r.chain?.let { next ->
-            // Exponential moving average smoothing eliminates jitter/flicker while dragging angle & power
             val prev = lastChain
             lastChain = if (prev != null && r.width == lastChainW && r.height == lastChainH &&
-                kotlin.math.hypot((next.near.x - prev.near.x).toDouble(), (next.near.y - prev.near.y).toDouble()) < 80.0
+                kotlin.math.hypot((next.near.x - prev.near.x).toDouble(), (next.near.y - prev.near.y).toDouble()) < 90.0
             ) {
-                val alpha = 0.45
+                // Smooth EMA damping keeps the extended curve steady while dragging
+                val alpha = 0.35
                 val sa = prev.a + alpha * (next.a - prev.a)
                 val sb = prev.b + alpha * (next.b - prev.b)
                 val sc = prev.c + alpha * (next.c - prev.c)
@@ -288,21 +282,9 @@ class OverlayService : Service() {
             }
             lastChainW = r.width; lastChainH = r.height; lastChainAt = now
         }
-        // Hold briefly while still aiming so a single missed frame never flickers; clear instantly on exit
-        if (!r.dim || (r.chain == null && now - lastChainAt > 450)) lastChain = null
-        r.selfArrow?.let { next ->
-            // Anti-drift: if already locked on a valid green arrow, ignore sudden jumps to distant green text
-            val prev = lastSelf
-            val jump = if (prev != null && r.width == lastSelfW && r.height == lastSelfH) {
-                kotlin.math.hypot((next.x - prev.x).toDouble(), (next.y - prev.y).toDouble())
-            } else 0.0
-            if (prev == null || jump < 160.0 || now - lastSelfAt > 600) {
-                lastSelf = next; lastSelfW = r.width; lastSelfH = r.height; lastSelfAt = now
-            }
-        }
-        if (!r.dim || (r.selfArrow == null && now - lastSelfAt > 200)) lastSelf = null
+        // Hold briefly while still aiming so a single missed frame never blinks; clear instantly on exit
+        if (!r.dim || (r.chain == null && now - lastChainAt > 480)) lastChain = null
         if (!r.dim && r.windDir != 0) {
-            // Flip wind sign immediately when the cyan arrow switches side (prevents stale sign lag)
             if (lastGlyphDir != 0 && lastGlyphDir != r.windDir && abs(windScreen) >= 0.05) {
                 windScreen = -windScreen
                 if (::windSeek.isInitialized) windSeek.progress = (windScreen * 10.0 + 100.0).roundToInt()
@@ -326,18 +308,12 @@ class OverlayService : Service() {
         recalculateAndDraw()
     }
 
-    /** Launch point in *screen* coordinates (muzzle if preview visible, else below the ▼). */
+    /** Launch point in *screen* coordinates (directly from the preview arc muzzle end). */
     private fun launchPointOnScreen(): FloatArray? {
         lastChain?.let { ch ->
             val sx = screenW.toFloat() / lastChainW
             val sy = screenH.toFloat() / lastChainH
             return floatArrayOf(ch.near.x * sx, ch.near.y * sy)
-        }
-        lastSelf?.let { p ->
-            val sx = screenW.toFloat() / lastSelfW
-            val sy = screenH.toFloat() / lastSelfH
-            // the ▼ floats roughly 7.5% of screen height above the tank body
-            return floatArrayOf(p.x * sx, p.y * sy + screenH * 0.075f)
         }
         return null
     }
@@ -786,9 +762,8 @@ class OverlayService : Service() {
             r == null -> "识别：等待画面…"
             else -> {
                 val aim = if (r.dim) "瞄准中" else "非瞄准"
-                val me = if (lastSelf != null) "我方✔" else "我方—"
                 val dots = lastChain?.let { "虚线✔${it.dots.size}点" } ?: "虚线—"
-                "识别：$aim · $me · $dots"
+                "识别：$aim · $dots"
             }
         }
         val windDirText = when {
@@ -820,19 +795,13 @@ class OverlayService : Service() {
 
             // Auxiliary wind-compensated line: adds real-time wind effect (headwind/tailwind)
             val shotDir = if (ch.far.x >= ch.near.x) 1.0 else -1.0
-            var auxXs: FloatArray? = null
-            var auxYs: FloatArray? = null
-            var auxCnt = 0
             if (abs(windScreen) >= 0.05 && autoWindK > 0.0005) {
                 val isTailwind = (windScreen * shotDir) > 0.0
                 windRelationText = if (isTailwind) "顺" else "逆"
                 val wPath = AutoTrajectory.build(ch, lastChainW, lastChainH, windScreen, autoWindK)
-                auxXs = FloatArray(wPath.count) { wPath.xs[it] * sx - offX }
-                auxYs = FloatArray(wPath.count) { wPath.ys[it] * sy - offY }
-                auxCnt = wPath.count
-                canvasView.windXs = auxXs
-                canvasView.windYs = auxYs
-                canvasView.windCount = auxCnt
+                canvasView.windXs = FloatArray(wPath.count) { wPath.xs[it] * sx - offX }
+                canvasView.windYs = FloatArray(wPath.count) { wPath.ys[it] * sy - offY }
+                canvasView.windCount = wPath.count
                 canvasView.windEnd = floatArrayOf(wPath.endX * sx - offX, wPath.endY * sy - offY)
                 canvasView.windEndLabel = if (isTailwind) "顺风落点" else "逆风落点"
             } else {
@@ -841,50 +810,6 @@ class OverlayService : Service() {
                 canvasView.windCount = 0
                 canvasView.windEnd = null
                 canvasView.windEndLabel = null
-            }
-
-            // Pure-visual magnetic lock highlight: check if the wind line (or main line when calm) passes near an enemy tank
-            val checkXs = auxXs ?: canvasView.autoXs
-            val checkYs = auxYs ?: canvasView.autoYs
-            val checkCnt = if (auxXs != null) auxCnt else mainPath.count
-            val enemies = lastResult?.enemies
-            var bestEnemy: FloatArray? = null
-            var bestIdx = -1
-            var bestDist = 52.0 * (screenW / 1594.0)
-            if (checkXs != null && checkYs != null && !enemies.isNullOrEmpty()) {
-                for (en in enemies) {
-                    val ex = en.x * sx - offX
-                    val ey = en.y * sy - offY
-                    var minD = Double.MAX_VALUE
-                    var minI = -1
-                    var i = 0
-                    while (i < checkCnt) {
-                        val dd = kotlin.math.hypot((checkXs[i] - ex).toDouble(), (checkYs[i] - ey).toDouble())
-                        if (dd < minD) { minD = dd; minI = i }
-                        i += 2
-                    }
-                    if (minD < bestDist) {
-                        bestDist = minD
-                        bestEnemy = floatArrayOf(ex, ey)
-                        bestIdx = minI
-                    }
-                }
-            }
-            canvasView.lockedEnemy = bestEnemy
-            if (bestEnemy != null && auxXs != null && auxYs != null && bestIdx >= 0) {
-                // Smooth magnetic visual snap: pull the tail of the blue wind line right onto the locked enemy center
-                val snapCnt = (bestIdx + 1).coerceAtMost(auxCnt)
-                val snapStart = (snapCnt - 18).coerceAtLeast(0)
-                val den = (snapCnt - 1 - snapStart).coerceAtLeast(1).toFloat()
-                for (kIdx in snapStart until snapCnt) {
-                    val w = ((kIdx - snapStart) / den)
-                    val pull = w * w
-                    auxXs[kIdx] = auxXs[kIdx] + (bestEnemy[0] - auxXs[kIdx]) * pull
-                    auxYs[kIdx] = auxYs[kIdx] + (bestEnemy[1] - auxYs[kIdx]) * pull
-                }
-                canvasView.windCount = snapCnt
-                canvasView.windEnd = bestEnemy
-                canvasView.windEndLabel = "锁定敌方"
             }
         } else {
             canvasView.autoXs = null
@@ -897,21 +822,15 @@ class OverlayService : Service() {
             canvasView.windCount = 0
             canvasView.windEnd = null
             canvasView.windEndLabel = null
-            canvasView.lockedEnemy = null
             canvasView.autoDots = null
         }
-        val self = lastSelf
-        canvasView.selfMarker = if (self != null && lastSelfW > 0) {
-            floatArrayOf(self.x * screenW / lastSelfW - offX, self.y * screenH / lastSelfH - offY)
-        } else null
 
         if (mode == MODE_AUTO) {
             canvasView.showManual = false
-            canvasView.autoLabel = null // keep battlefield clean; status lives in the mini header bar
+            canvasView.autoLabel = null
             val relTag = if (windRelationText.isNotEmpty()) "($windRelationText)" else ""
-            val lockTag = if (canvasView.lockedEnemy != null) " · 🎯锁定" else ""
             val dotState = lastChain?.let { " · 线${it.dots.size}" } ?: ""
-            headerTitle.text = "自动 · 风$windDirText$relTag$dotState$lockTag"
+            headerTitle.text = "自动 · 风$windDirText$relTag$dotState"
             canvasView.invalidate()
             return
         }

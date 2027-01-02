@@ -43,9 +43,7 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     var windCount: Int = 0
     var windEnd: FloatArray? = null      // [x, y]
     var windEndLabel: String? = null
-    var lockedEnemy: FloatArray? = null  // [x, y] magnetic visual lock highlight when wind line crosses an enemy
     var autoDots: FloatArray? = null     // x0,y0,x1,y1...
-    var selfMarker: FloatArray? = null   // [x, y]
     var autoLabel: String? = null
 
     private val density = resources.displayMetrics.density
@@ -105,23 +103,6 @@ class TrajectoryCanvasView(context: Context) : View(context) {
         color = Color.parseColor("#FF60A5FA")
         style = Paint.Style.STROKE
         strokeWidth = 2.2f * density
-    }
-
-    private val lockOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFFD23F") // glowing amber-gold lock crosshair
-        style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
-    }
-
-    private val lockInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFF5252") // crisp inner target ring
-        style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
-    }
-
-    private val lockFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38FFD23F")
-        style = Paint.Style.FILL
     }
 
     private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -193,12 +174,6 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     }
 
     private fun drawAuto(canvas: Canvas) {
-        selfMarker?.let { p ->
-            val r = 14f * density
-            canvas.drawCircle(p[0], p[1], r, selfPaint)
-            drawPill(canvas, "我方", p[0], p[1] - r - 12f * density)
-        }
-
         val xs = autoXs
         val ys = autoYs
         if (xs != null && ys != null && autoCount >= 2) {
@@ -243,16 +218,6 @@ class TrajectoryCanvasView(context: Context) : View(context) {
             }
         }
 
-        // Visual magnetic target-lock highlight when the wind line passes through an enemy tank
-        lockedEnemy?.let { en ->
-            val r = 24f * density
-            canvas.drawCircle(en[0], en[1], r, lockFillPaint)
-            canvas.drawCircle(en[0], en[1], r, lockOuterPaint)
-            canvas.drawCircle(en[0], en[1], r * 0.55f, lockInnerPaint)
-            canvas.drawLine(en[0] - r * 1.4f, en[1], en[0] + r * 1.4f, en[1], lockOuterPaint)
-            canvas.drawLine(en[0], en[1] - r * 1.4f, en[0], en[1] + r * 1.4f, lockOuterPaint)
-            drawPill(canvas, "🎯 锁定!", en[0], en[1] - r - 14f * density)
-        }
         autoLabel?.let { drawPill(canvas, it, width / 2f, height - 20f * density) }
     }
 
