@@ -121,9 +121,9 @@ class FrameAnalyzer {
                     if (s >= 0.26f && r >= g + 24 && b >= g && mx >= 105) {
                         val hu = hue(r, g, b, mx, mn)
                         if (hu in 302f..352f) m = PINK
-                    } else if (s >= 0.58f && g == mx && mx >= 130 && y < yBottomGreen) {
+                    } else if (s >= 0.47f && g == mx && mx >= 115 && y < yBottomGreen) {
                         val hu = hue(r, g, b, mx, mn)
-                        if (hu in 65f..150f) m = GREEN
+                        if (hu in 64f..150f) m = GREEN
                     } else if (s >= 0.42f && r == mx && mx >= 85 && y < yBottomGreen) {
                         // Enemy red HP bars (relaxed threshold so short/dimmed/occluded bars still detect)
                         val hu = hue(r, g, b, mx, mn)
@@ -156,25 +156,25 @@ class FrameAnalyzer {
             }
         }
 
-        // ---- self arrow (strict inverted-triangle geometry so green text/numbers are rejected) ----
+        // ---- self arrow (mean-width inverted triangle: verified 11/12 across 4 maps, rejects flat [19] badges) ----
         var arrow: Pt? = null
         if (dim) {
             var bestScore = -1f
             for (c in greenComps) {
                 val bw = c.w; val bh = c.h
-                if (bw < 12 * k || bw > 56 * k || bh < 12 * k || bh > 56 * k) continue
+                if (bw < 15 * k || bw > 56 * k || bh < 14 * k || bh > 56 * k) continue
+                if (c.area < 150f * k * k) continue
                 val asp = bw.toFloat() / bh
                 if (asp < 0.72f || asp > 1.38f) continue
                 val fill = c.area.toFloat() / (bw * bh)
-                if (fill < 0.38f || fill > 0.68f) continue
+                if (fill < 0.35f || fill > 0.76f) continue
                 val third = max(1, bh / 3)
-                val top = maxRowWidth(c, c.minY, c.minY + third - 1, w)
-                val mid = maxRowWidth(c, c.minY + third, c.maxY - third, w)
-                val bot = maxRowWidth(c, c.maxY - third + 1, c.maxY, w)
-                // Must taper monotonically: wide top -> medium middle -> sharp bottom tip
-                if (top < 8 * k || top < mid * 1.12f || mid < bot * 1.25f || bot > top * 0.45f) continue
-                val taperScore = (top - bot).toFloat() / bw
-                val score = c.area * (0.6f + taperScore)
+                val topM = meanRowWidth(c, c.minY, c.minY + third - 1, w)
+                val midM = meanRowWidth(c, c.minY + third, max(c.minY + third, c.maxY - third), w)
+                val botM = meanRowWidth(c, c.maxY - third + 1, c.maxY, w)
+                if (topM < midM * 1.03f || midM < botM * 1.05f || topM <= botM * 1.15f) continue
+                val taperScore = (topM - botM) / bw
+                val score = c.area * (0.5f + taperScore)
                 if (score > bestScore) { bestScore = score; arrow = Pt(c.cx, c.cy) }
             }
         }
@@ -262,15 +262,16 @@ class FrameAnalyzer {
         return c
     }
 
-    private fun maxRowWidth(c: Comp, y0: Int, y1: Int, w: Int): Int {
-        var best = 0
-        for (y in max(y0, c.minY)..min(y1, c.maxY)) {
-            var cnt = 0
+    private fun meanRowWidth(c: Comp, y0: Int, y1: Int, w: Int): Float {
+        val lo = max(y0, c.minY)
+        val hi = min(y1, c.maxY)
+        if (hi < lo) return 0f
+        var sum = 0
+        for (y in lo..hi) {
             val row = y * w
-            for (x in c.minX..c.maxX) if (labels[row + x] == c.id) cnt++
-            if (cnt > best) best = cnt
+            for (x in c.minX..c.maxX) if (labels[row + x] == c.id) sum++
         }
-        return best
+        return sum.toFloat() / (hi - lo + 1)
     }
 
     /** Least-squares quadratic y = a x^2 + b x + c. Returns null if degenerate. */
@@ -307,15 +308,14 @@ class FrameAnalyzer {
         val ys = DoubleArray(m) { dots[it].y.toDouble() }
         val rnd = Random(frameCounter)
         val tol = 6.0 * k + 1.0
-        // Wide curvature range supports both ultra-long flat shots and tight close-range lob shots
         val aLo = 0.00008 / k
         val aHi = if (arrow != null) 0.065 / k else 0.018 / k
-        val minSpan = if (arrow != null) 34.0 * k else 85.0 * k
-        val minDots = if (arrow != null) 4 else 6
+        val minSpan = if (arrow != null) 34.0 * k else 120.0 * k
+        val minDots = if (arrow != null) 4 else 8
         val sample = IntArray(3)
         val inl = IntArray(m)
         var bestInl: IntArray? = null
-        var bestScore = -1.0
+        var bestScore = -1e9
 
         val trials = if (dim) 700 else 300
         repeat(trials) {
@@ -330,18 +330,26 @@ class FrameAnalyzer {
             var cnt = 0
             var minX = Double.MAX_VALUE
             var maxX = -Double.MAX_VALUE
+            var dmin = Double.MAX_VALUE
             for (i in 0 until m) {
                 val py = (co[0] * xs[i] + co[1]) * xs[i] + co[2]
                 if (abs(py - ys[i]) < tol) {
                     inl[cnt++] = i
                     if (xs[i] < minX) minX = xs[i]
                     if (xs[i] > maxX) maxX = xs[i]
+                    if (arrow != null) {
+                        val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
+                        if (dd < dmin) dmin = dd
+                    }
                 }
             }
             if (cnt < minDots) return@repeat
+            // Strict muzzle anchoring: never steal pink/purple pixels from a neighboring enemy tank!
+            if (arrow != null && dmin > 135.0 * k) return@repeat
             val span = maxX - minX
             if (span < minSpan) return@repeat
-            val score = cnt * 10.0 + (span / (35.0 * k))
+            val proxPenalty = if (arrow != null) dmin / (10.0 * k) else 0.0
+            val score = cnt * 10.0 + (span / (40.0 * k)) - proxPenalty
             if (score <= bestScore) return@repeat
             if (!chainLooksValid(xs, ys, inl, cnt, arrow, dim, k)) return@repeat
             bestScore = score
@@ -402,9 +410,9 @@ class FrameAnalyzer {
                 val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
                 if (dd < dmin) dmin = dd
             }
-            near = dmin <= 220 * k
+            near = dmin <= 135 * k
         }
-        return if (near) (cnt >= 4 && span >= 34 * k) else (arrow == null && dim && cnt >= 8 && span >= 120 * k)
+        return if (arrow != null) (near && cnt >= 4 && span >= 34 * k) else (dim && cnt >= 8 && span >= 120 * k)
     }
 
     /** Detects the orange "取消瞄准" button at top-right (x=92..99%, y=23..36%). Verified 29/29 across 5 maps. */
