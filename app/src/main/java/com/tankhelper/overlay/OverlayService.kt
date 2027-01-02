@@ -102,7 +102,7 @@ class OverlayService : Service() {
     private var maxRange = 100.0
     private var windFactor = 0.035
     private var unitsPerScreenWidth = 100.0
-    private var autoWindK = 0.022
+    private var autoWindK = 0.016
     private var autoWind = true
 
     private var screenW = 1080
@@ -290,11 +290,25 @@ class OverlayService : Service() {
         }
         // Hold briefly while still aiming so a single missed frame never flickers; clear instantly on exit
         if (!r.dim || (r.chain == null && now - lastChainAt > 450)) lastChain = null
-        r.selfArrow?.let {
-            lastSelf = it; lastSelfW = r.width; lastSelfH = r.height; lastSelfAt = now
+        r.selfArrow?.let { next ->
+            // Anti-drift: if already locked on a valid green arrow, ignore sudden jumps to distant green text
+            val prev = lastSelf
+            val jump = if (prev != null && r.width == lastSelfW && r.height == lastSelfH) {
+                kotlin.math.hypot((next.x - prev.x).toDouble(), (next.y - prev.y).toDouble())
+            } else 0.0
+            if (prev == null || jump < 160.0 || now - lastSelfAt > 600) {
+                lastSelf = next; lastSelfW = r.width; lastSelfH = r.height; lastSelfAt = now
+            }
         }
         if (!r.dim || (r.selfArrow == null && now - lastSelfAt > 200)) lastSelf = null
-        if (!r.dim && r.windDir != 0) lastGlyphDir = r.windDir
+        if (!r.dim && r.windDir != 0) {
+            // Flip wind sign immediately when the cyan arrow switches side (prevents stale sign lag)
+            if (lastGlyphDir != 0 && lastGlyphDir != r.windDir && abs(windScreen) >= 0.05) {
+                windScreen = -windScreen
+                if (::windSeek.isInitialized) windSeek.progress = (windScreen * 10.0 + 100.0).roundToInt()
+            }
+            lastGlyphDir = r.windDir
+        }
 
         // Auto-snap the manual "我方" pin to the launch point (muzzle) or the ▼ marker
         if (mode != MODE_AUTO && now - lastTankDragAt > 3000) {
@@ -377,7 +391,7 @@ class OverlayService : Service() {
         maxRange = prefs.getFloat(KEY_MAX_RANGE, 100f).toDouble()
         windFactor = prefs.getFloat(KEY_WIND_FACTOR, 0.035f).toDouble()
         unitsPerScreenWidth = prefs.getFloat(KEY_UNITS_PER_WIDTH, 100f).toDouble()
-        autoWindK = prefs.getFloat(KEY_AUTO_WIND_K, 0.022f).toDouble()
+        autoWindK = prefs.getFloat(KEY_AUTO_WIND_K, 0.016f).toDouble()
         autoWind = prefs.getBoolean(KEY_AUTO_WIND, true)
     }
 
@@ -835,27 +849,40 @@ class OverlayService : Service() {
             val checkCnt = if (auxXs != null) auxCnt else mainPath.count
             val enemies = lastResult?.enemies
             var bestEnemy: FloatArray? = null
-            var bestDist = 42.0 * (screenW / 1594.0)
+            var bestIdx = -1
+            var bestDist = 52.0 * (screenW / 1594.0)
             if (checkXs != null && checkYs != null && !enemies.isNullOrEmpty()) {
                 for (en in enemies) {
                     val ex = en.x * sx - offX
                     val ey = en.y * sy - offY
                     var minD = Double.MAX_VALUE
+                    var minI = -1
                     var i = 0
                     while (i < checkCnt) {
                         val dd = kotlin.math.hypot((checkXs[i] - ex).toDouble(), (checkYs[i] - ey).toDouble())
-                        if (dd < minD) minD = dd
-                        i += 3
+                        if (dd < minD) { minD = dd; minI = i }
+                        i += 2
                     }
                     if (minD < bestDist) {
                         bestDist = minD
                         bestEnemy = floatArrayOf(ex, ey)
+                        bestIdx = minI
                     }
                 }
             }
             canvasView.lockedEnemy = bestEnemy
-            if (bestEnemy != null && auxXs != null) {
-                // Visual magnetic snap of the wind-line endpoint pill onto the locked enemy
+            if (bestEnemy != null && auxXs != null && auxYs != null && bestIdx >= 0) {
+                // Smooth magnetic visual snap: pull the tail of the blue wind line right onto the locked enemy center
+                val snapCnt = (bestIdx + 1).coerceAtMost(auxCnt)
+                val snapStart = (snapCnt - 18).coerceAtLeast(0)
+                val den = (snapCnt - 1 - snapStart).coerceAtLeast(1).toFloat()
+                for (kIdx in snapStart until snapCnt) {
+                    val w = ((kIdx - snapStart) / den)
+                    val pull = w * w
+                    auxXs[kIdx] = auxXs[kIdx] + (bestEnemy[0] - auxXs[kIdx]) * pull
+                    auxYs[kIdx] = auxYs[kIdx] + (bestEnemy[1] - auxYs[kIdx]) * pull
+                }
+                canvasView.windCount = snapCnt
                 canvasView.windEnd = bestEnemy
                 canvasView.windEndLabel = "锁定敌方"
             }

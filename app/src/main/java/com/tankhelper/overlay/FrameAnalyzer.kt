@@ -118,16 +118,16 @@ class FrameAnalyzer {
                 if (y >= yTop && mx >= 115) {
                     val s = if (mx == 0) 0f else (mx - mn).toFloat() / mx
                     // quick pre-filters before computing hue
-                    if (s >= 0.30f && r >= g + 30 && b >= g) {
+                    if (s >= 0.26f && r >= g + 24 && b >= g && mx >= 105) {
                         val hu = hue(r, g, b, mx, mn)
-                        if (hu in 305f..350f) m = PINK
-                    } else if (s >= 0.52f && g == mx && mx >= 128 && y < yBottomGreen) {
+                        if (hu in 302f..352f) m = PINK
+                    } else if (s >= 0.58f && g == mx && mx >= 130 && y < yBottomGreen) {
                         val hu = hue(r, g, b, mx, mn)
                         if (hu in 65f..150f) m = GREEN
-                    } else if (s >= 0.58f && r == mx && mx >= 115 && y < yBottomGreen) {
-                        // Bright pure red HP bars underneath enemy tanks (excludes pinkish-magenta preview dots)
+                    } else if (s >= 0.42f && r == mx && mx >= 85 && y < yBottomGreen) {
+                        // Enemy red HP bars (relaxed threshold so short/dimmed/occluded bars still detect)
                         val hu = hue(r, g, b, mx, mn)
-                        if (hu <= 10f || hu >= 352f) m = RED_BAR
+                        if (hu <= 14f || hu >= 346f) m = RED_BAR
                     }
                 }
                 mask[row + x] = m.toByte()
@@ -156,22 +156,26 @@ class FrameAnalyzer {
             }
         }
 
-        // ---- self arrow (only meaningful while aiming / dimmed) ----
+        // ---- self arrow (strict inverted-triangle geometry so green text/numbers are rejected) ----
         var arrow: Pt? = null
         if (dim) {
-            var bestArea = 0
+            var bestScore = -1f
             for (c in greenComps) {
                 val bw = c.w; val bh = c.h
-                if (bw < 10 * k || bw > 60 * k || bh < 10 * k || bh > 60 * k) continue
+                if (bw < 12 * k || bw > 56 * k || bh < 12 * k || bh > 56 * k) continue
                 val asp = bw.toFloat() / bh
-                if (asp < 0.6f || asp > 1.7f) continue
+                if (asp < 0.72f || asp > 1.38f) continue
                 val fill = c.area.toFloat() / (bw * bh)
-                if (fill < 0.35f || fill > 0.72f) continue
+                if (fill < 0.38f || fill > 0.68f) continue
                 val third = max(1, bh / 3)
                 val top = maxRowWidth(c, c.minY, c.minY + third - 1, w)
+                val mid = maxRowWidth(c, c.minY + third, c.maxY - third, w)
                 val bot = maxRowWidth(c, c.maxY - third + 1, c.maxY, w)
-                if (bot > top * 0.5f) continue
-                if (c.area > bestArea) { bestArea = c.area; arrow = Pt(c.cx, c.cy) }
+                // Must taper monotonically: wide top -> medium middle -> sharp bottom tip
+                if (top < 8 * k || top < mid * 1.12f || mid < bot * 1.25f || bot > top * 0.45f) continue
+                val taperScore = (top - bot).toFloat() / bw
+                val score = c.area * (0.6f + taperScore)
+                if (score > bestScore) { bestScore = score; arrow = Pt(c.cx, c.cy) }
             }
         }
 
@@ -189,19 +193,18 @@ class FrameAnalyzer {
         }
         val chain = if (dots.size >= 4) fitChain(dots, arrow, dim, k) else null
 
-        // ---- enemy tank centers from red HP bars (only while aiming) ----
+        // ---- enemy tank centers from red HP bars (only while aiming, tolerates short/low-HP bars) ----
         val enemies = ArrayList<Pt>()
         if (dim) {
             for (c in redComps) {
                 val bw = c.w; val bh = c.h
-                if (bw < 22 * k || bw > 110 * k || bh < 2 || bh > 14 * k) continue
+                if (bw < 12 * k || bw > 115 * k || bh < 2 || bh > 16 * k) continue
                 val asp = bw.toFloat() / bh
-                if (asp < 2.8f) continue
+                if (asp < 2.0f) continue
                 val fill = c.area.toFloat() / (bw * bh)
-                if (fill < 0.45f) continue
-                // Skip self area if overlapping
+                if (fill < 0.30f) continue
                 val ex = c.cx
-                val ey = c.cy - 28f * k
+                val ey = c.cy - 26f * k
                 if (arrow != null && hypot((ex - arrow.x).toDouble(), (ey - arrow.y).toDouble()) < 55.0 * k) continue
                 enemies.add(Pt(ex, ey))
             }
@@ -299,25 +302,25 @@ class FrameAnalyzer {
         val xs = DoubleArray(m) { dots[it].x.toDouble() }
         val ys = DoubleArray(m) { dots[it].y.toDouble() }
         val rnd = Random(frameCounter)
-        val tol = 5.5 * k + 1.0
-        val aLo = 0.0002 / k
-        // Allow tighter curvature when close to our own green arrow (close-range lob shots)
-        val aHi = if (arrow != null) 0.048 / k else 0.015 / k
-        val minSpan = if (arrow != null) 38.0 * k else 95.0 * k
-        val minDots = if (arrow != null) 4 else 7
+        val tol = 6.0 * k + 1.0
+        // Wide curvature range supports both ultra-long flat shots and tight close-range lob shots
+        val aLo = 0.00008 / k
+        val aHi = if (arrow != null) 0.065 / k else 0.018 / k
+        val minSpan = if (arrow != null) 34.0 * k else 85.0 * k
+        val minDots = if (arrow != null) 4 else 6
         val sample = IntArray(3)
         val inl = IntArray(m)
         var bestInl: IntArray? = null
         var bestScore = -1.0
 
-        val trials = if (dim) 600 else 280
+        val trials = if (dim) 700 else 300
         repeat(trials) {
             sample[0] = rnd.nextInt(m)
             sample[1] = rnd.nextInt(m)
             sample[2] = rnd.nextInt(m)
             if (sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2]) return@repeat
             val x0 = xs[sample[0]]; val x1 = xs[sample[1]]; val x2 = xs[sample[2]]
-            if (abs(x0 - x1) < 4.0 * k || abs(x1 - x2) < 4.0 * k || abs(x0 - x2) < 4.0 * k) return@repeat
+            if (abs(x0 - x1) < 3.5 * k || abs(x1 - x2) < 3.5 * k || abs(x0 - x2) < 3.5 * k) return@repeat
             val co = polyfit2(xs, ys, sample, 3) ?: return@repeat
             if (co[0] <= aLo || co[0] > aHi) return@repeat
             var cnt = 0
@@ -352,12 +355,15 @@ class FrameAnalyzer {
         val near: Pt
         val far: Pt
         if (arrow != null) {
-            val d1 = hypot((first.x - arrow.x).toDouble(), (first.y - arrow.y).toDouble())
-            val d2 = hypot((last.x - arrow.x).toDouble(), (last.y - arrow.y).toDouble())
-            if (d1 <= d2) { near = first; far = last } else { near = last; far = first }
+            // Determine shooting direction from the arc's midpoint relative to our green arrow
+            // so close-range arcs never flip near/far and invert headwind/tailwind!
+            val midX = pts.map { it.x }.average()
+            if (midX >= arrow.x) {
+                near = first; far = last
+            } else {
+                near = last; far = first
+            }
         } else {
-            // The preview starts at the muzzle and fades near the apex, so the launch end
-            // is the one farther from the parabola vertex.
             val xv = -co[1] / (2 * co[0])
             if (abs(first.x - xv) >= abs(last.x - xv)) { near = first; far = last } else { near = last; far = first }
         }
@@ -380,8 +386,9 @@ class FrameAnalyzer {
         }
         val sortedD = d.sortedArray()
         val md = sortedD[sortedD.size / 2]
-        if (md < 5 * k || md > 48 * k) return false
-        if (sortedD.last() > 2.9 * md || sortedD.first() < 0.30 * md) return false
+        if (md < 3.5 * k || md > 68 * k) return false
+        // Allow up to 4.5x gap so long-range arcs missing 1-2 occluded dots stay connected
+        if (sortedD.last() > 4.5 * md || sortedD.first() < 0.25 * md) return false
         val span = xs[inl[order.last()]] - xs[inl[order.first()]]
         var near = false
         if (arrow != null) {
@@ -391,9 +398,9 @@ class FrameAnalyzer {
                 val dd = hypot(xs[i] - arrow.x, ys[i] - arrow.y)
                 if (dd < dmin) dmin = dd
             }
-            near = dmin <= 190 * k
+            near = dmin <= 220 * k
         }
-        return if (near) (cnt >= 4 && span >= 38 * k) else (dim && cnt >= 8 && span >= 95 * k)
+        return if (near) (cnt >= 4 && span >= 34 * k) else (dim && cnt >= 6 && span >= 85 * k)
     }
 
     /** Returns (direction, cyanPixelCount). Uses cyan arrow position relative to HUD center (immune to bright moons/clouds). */

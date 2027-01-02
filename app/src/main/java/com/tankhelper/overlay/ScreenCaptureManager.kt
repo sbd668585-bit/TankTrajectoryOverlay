@@ -145,7 +145,7 @@ class ScreenCaptureManager(
             intervalMs = if (res.dim) 65L else 190L
             main.post { if (!released) onFrame(res) }
 
-            if (ocrEnabled && !res.dim && !ocrBusy && now - lastOcr > 550) {
+            if (ocrEnabled && !res.dim && !ocrBusy && now - lastOcr > 350) {
                 lastOcr = now
                 runWindOcr(w, h, res.windDir)
             }

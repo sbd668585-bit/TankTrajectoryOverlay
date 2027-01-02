@@ -67,61 +67,67 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     }
 
     private val autoOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#99111111")
+        color = Color.parseColor("#AA111111")
         style = Paint.Style.STROKE
-        strokeWidth = 2.8f * density
+        strokeWidth = 3.8f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val autoLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFFA726") // crisp thin orange line
+        color = Color.parseColor("#FFFFA726") // crisp balanced orange line
         style = Paint.Style.STROKE
-        strokeWidth = 1.6f * density
+        strokeWidth = 2.2f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    // Wind-compensated auxiliary trajectory: crisp thin dashed royal blue (safe outside analyzer hue bands)
+    // Wind-compensated auxiliary trajectory: crisp balanced dashed royal blue
     private val windAuxOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#88000000")
+        color = Color.parseColor("#99000000")
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
+        strokeWidth = 3.6f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(9f * density, 7f * density), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), 0f)
     }
 
     private val windAuxLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF60A5FA") // bright sky-royal blue (H ~212°, safe outside cyan 150-205°)
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 2.1f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(9f * density, 7f * density), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(10f * density, 7f * density), 0f)
     }
 
     private val windEndPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF60A5FA")
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 2.2f * density
     }
 
     private val lockOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFFD23F") // glowing amber-gold lock crosshair
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f * density
+        strokeWidth = 2.6f * density
+    }
+
+    private val lockInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFFF5252") // crisp inner target ring
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f * density
     }
 
     private val lockFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#33FFD23F")
+        color = Color.parseColor("#38FFD23F")
         style = Paint.Style.FILL
     }
 
     private val dotRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#BBFFFFFF")
+        color = Color.parseColor("#CCFFFFFF")
         style = Paint.Style.STROKE
-        strokeWidth = 0.8f * density
+        strokeWidth = 1.0f * density
     }
 
     private val sightLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -158,7 +164,7 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     private val endPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFEF4444")
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 2.2f * density
     }
 
     private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -205,15 +211,15 @@ class TrajectoryCanvasView(context: Context) : View(context) {
             autoDots?.let { d ->
                 var i = 0
                 while (i + 1 < d.size) {
-                    canvas.drawCircle(d[i], d[i + 1], 2.8f * density, dotRingPaint)
+                    canvas.drawCircle(d[i], d[i + 1], 3.3f * density, dotRingPaint)
                     i += 2
                 }
             }
-            autoApex?.let { canvas.drawCircle(it[0], it[1], 3.2f * density, apexDotPaint) }
+            autoApex?.let { canvas.drawCircle(it[0], it[1], 3.8f * density, apexDotPaint) }
             autoEnd?.let { e ->
                 val ex = e[0].coerceIn(8f * density, width - 8f * density)
                 val ey = e[1].coerceIn(8f * density, height - 8f * density)
-                canvas.drawCircle(ex, ey, 6.5f * density, endPaint)
+                canvas.drawCircle(ex, ey, 7.5f * density, endPaint)
             }
         }
 
@@ -230,21 +236,22 @@ class TrajectoryCanvasView(context: Context) : View(context) {
             windEnd?.let { e ->
                 val ex = e[0].coerceIn(8f * density, width - 8f * density)
                 val ey = e[1].coerceIn(8f * density, height - 8f * density)
-                canvas.drawCircle(ex, ey, 6.5f * density, windEndPaint)
+                canvas.drawCircle(ex, ey, 7.5f * density, windEndPaint)
                 windEndLabel?.let { lbl ->
-                    drawPill(canvas, lbl, ex, ey - 16f * density)
+                    drawPill(canvas, lbl, ex, ey - 18f * density)
                 }
             }
         }
 
         // Visual magnetic target-lock highlight when the wind line passes through an enemy tank
         lockedEnemy?.let { en ->
-            val r = 20f * density
+            val r = 24f * density
             canvas.drawCircle(en[0], en[1], r, lockFillPaint)
             canvas.drawCircle(en[0], en[1], r, lockOuterPaint)
-            canvas.drawLine(en[0] - r * 1.35f, en[1], en[0] + r * 1.35f, en[1], lockOuterPaint)
-            canvas.drawLine(en[0], en[1] - r * 1.35f, en[0], en[1] + r * 1.35f, lockOuterPaint)
-            drawPill(canvas, "锁定!", en[0], en[1] - r - 12f * density)
+            canvas.drawCircle(en[0], en[1], r * 0.55f, lockInnerPaint)
+            canvas.drawLine(en[0] - r * 1.4f, en[1], en[0] + r * 1.4f, en[1], lockOuterPaint)
+            canvas.drawLine(en[0], en[1] - r * 1.4f, en[0], en[1] + r * 1.4f, lockOuterPaint)
+            drawPill(canvas, "🎯 锁定!", en[0], en[1] - r - 14f * density)
         }
         autoLabel?.let { drawPill(canvas, it, width / 2f, height - 20f * density) }
     }

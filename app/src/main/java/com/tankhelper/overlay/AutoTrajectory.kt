@@ -33,7 +33,10 @@ object AutoTrajectory {
         val slope = 2 * ch.a * x0 + ch.b
         val vy = slope * vx
         val g = 2 * ch.a * ch.dxStep * ch.dxStep
-        val aw = windK * wind * g
+        // Smooth sub-linear compression so strong wind (5-6+) bends realistically instead of plunging vertically
+        val absW = abs(wind)
+        val effWind = (if (wind >= 0.0) 1.0 else -1.0) * (absW / (1.0 + 0.06 * absW))
+        val aw = windK * effWind * g
 
         val maxPts = 1600
         val xs = FloatArray(maxPts)
