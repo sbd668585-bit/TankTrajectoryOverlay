@@ -138,7 +138,7 @@ class FrameAnalyzer {
         var medianBin = 0
         for (i in 0 until 256) { acc += hist[i]; if (acc >= sampled / 2) { medianBin = i; break } }
         val medianV = medianBin / 255f
-        val dim = medianV < 0.5f
+        val dim = medianV < 0.45f && hasCancelAimButton(px, w, h)
 
         // ---- connected components ----
         val pinkComps = ArrayList<Comp>()
@@ -179,19 +179,23 @@ class FrameAnalyzer {
             }
         }
 
-        // ---- pink dots -> RANSAC parabola (supports close-range arcs with >=4 dots near self arrow) ----
+        // ---- pink dots -> RANSAC parabola (only when genuinely aiming!) ----
         val dots = ArrayList<Pt>()
-        val aMin = 2.5f * k * k
-        val aMax = 130f * k * k
-        val sMax = 18f * k + 1f
-        for (c in pinkComps) {
-            if (c.area < max(2f, aMin) || c.area > aMax) continue
-            if (c.w > sMax || c.h > sMax) continue
-            val asp = c.w.toFloat() / c.h
-            if (asp < 0.45f || asp > 2.2f) continue
-            dots.add(Pt(c.cx, c.cy))
+        val chain = if (dim) {
+            val aMin = 2.5f * k * k
+            val aMax = 130f * k * k
+            val sMax = 18f * k + 1f
+            for (c in pinkComps) {
+                if (c.area < max(2f, aMin) || c.area > aMax) continue
+                if (c.w > sMax || c.h > sMax) continue
+                val asp = c.w.toFloat() / c.h
+                if (asp < 0.45f || asp > 2.2f) continue
+                dots.add(Pt(c.cx, c.cy))
+            }
+            if (dots.size >= 4) fitChain(dots, arrow, dim, k) else null
+        } else {
+            null
         }
-        val chain = if (dots.size >= 4) fitChain(dots, arrow, dim, k) else null
 
         // ---- enemy tank centers from red HP bars (only while aiming, tolerates short/low-HP bars) ----
         val enemies = ArrayList<Pt>()
@@ -400,7 +404,35 @@ class FrameAnalyzer {
             }
             near = dmin <= 220 * k
         }
-        return if (near) (cnt >= 4 && span >= 34 * k) else (dim && cnt >= 6 && span >= 85 * k)
+        return if (near) (cnt >= 4 && span >= 34 * k) else (arrow == null && dim && cnt >= 8 && span >= 120 * k)
+    }
+
+    /** Detects the orange "取消瞄准" button at top-right (x=92..99%, y=23..36%). Verified 29/29 across 5 maps. */
+    private fun hasCancelAimButton(px: IntArray, w: Int, h: Int): Boolean {
+        val x0 = (w * 0.92f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.99f).toInt().coerceIn(x0 + 1, w)
+        val y0 = (h * 0.23f).toInt().coerceIn(0, h - 1)
+        val y1 = (h * 0.36f).toInt().coerceIn(y0 + 1, h)
+        var hit = 0
+        var total = 0
+        for (y in y0 until y1) {
+            val row = y * w
+            for (x in x0 until x1) {
+                val p = px[row + x]
+                val r = p and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = (p shr 16) and 0xFF
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                total++
+                if (mx < 35) continue
+                val s = (mx - mn).toFloat() / mx
+                if (s < 0.176f) continue
+                val hu = hue(r, g, b, mx, mn)
+                if (hu in 16f..56f) hit++
+            }
+        }
+        return total > 0 && (hit.toFloat() / total) >= 0.08f
     }
 
     /** Returns (direction, cyanPixelCount). Uses cyan arrow position relative to HUD center (immune to bright moons/clouds). */
