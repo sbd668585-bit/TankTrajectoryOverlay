@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etWindFactor: EditText
     private lateinit var etUnitsWidth: EditText
     private lateinit var etAutoK: EditText
+    private lateinit var etNickname: EditText
 
     private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
@@ -60,7 +61,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
 
         root.addView(TextView(this).apply {
-            text = "弹道悬浮尺 v3.8 精简稳定版"
+            text = "弹道悬浮尺 v3.9 昵称锁自我版"
             textSize = 23f
             paint.isFakeBoldText = true
         })
@@ -144,6 +145,18 @@ class MainActivity : AppCompatActivity() {
             return et
         }
 
+        val nickTv = TextView(this).apply {
+            text = "【我方定位】游戏昵称（支持填关键词，离线识别自己坦克位置）"
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        etNickname = EditText(this).apply {
+            setText(prefs.getString(OverlayService.KEY_SELF_NICKNAME, "你这瓜保熟吗"))
+            hint = "例如：你这瓜保熟吗 或 瓜保熟"
+        }
+        root.addView(nickTv)
+        root.addView(etNickname)
+
         etAutoK = addField(
             "【自动模式】风偏辅助线强度（默认 0.016，0=关闭蓝虚线辅助；可按顺/逆风实际偏移微调 0.005~0.06）",
             prefs.getFloat(OverlayService.KEY_AUTO_WIND_K, 0.016f)
@@ -211,11 +224,13 @@ class MainActivity : AppCompatActivity() {
         val windFactor = etWindFactor.text.toString().toFloatOrNull()?.coerceIn(0.005f, 0.2f) ?: 0.035f
         val unitsWidth = etUnitsWidth.text.toString().toFloatOrNull()?.coerceIn(20f, 300f) ?: 100f
         val autoK = etAutoK.text.toString().toFloatOrNull()?.coerceIn(0f, 0.1f) ?: 0.016f
+        val nick = etNickname.text.toString().trim().ifEmpty { "你这瓜保熟吗" }
         prefs.edit()
             .putFloat(OverlayService.KEY_MAX_RANGE, maxRange)
             .putFloat(OverlayService.KEY_WIND_FACTOR, windFactor)
             .putFloat(OverlayService.KEY_UNITS_PER_WIDTH, unitsWidth)
             .putFloat(OverlayService.KEY_AUTO_WIND_K, autoK)
+            .putString(OverlayService.KEY_SELF_NICKNAME, nick)
             .apply()
     }
 }

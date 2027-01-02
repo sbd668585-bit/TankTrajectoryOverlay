@@ -11,8 +11,8 @@ android {
         applicationId = "com.tankhelper.overlay"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "3.8.0"
+        versionCode = 16
+        versionName = "3.9.0"
     }
 
     buildTypes {
@@ -40,4 +40,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     // Bundled on-device OCR (works offline, no Google Play Services needed - OK on Huawei)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.0")
 }

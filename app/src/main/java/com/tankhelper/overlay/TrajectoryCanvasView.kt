@@ -43,6 +43,7 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     var windCount: Int = 0
     var windEnd: FloatArray? = null      // [x, y]
     var windEndLabel: String? = null
+    var selfMarker: FloatArray? = null   // [x, y] locked via player nickname OCR
     var autoDots: FloatArray? = null     // x0,y0,x1,y1...
     var autoLabel: String? = null
 
@@ -174,6 +175,12 @@ class TrajectoryCanvasView(context: Context) : View(context) {
     }
 
     private fun drawAuto(canvas: Canvas) {
+        selfMarker?.let { p ->
+            val r = 16f * density
+            canvas.drawCircle(p[0], p[1], r, selfPaint)
+            drawPill(canvas, "我方", p[0], p[1] - r - 11f * density)
+        }
+
         val xs = autoXs
         val ys = autoYs
         if (xs != null && ys != null && autoCount >= 2) {

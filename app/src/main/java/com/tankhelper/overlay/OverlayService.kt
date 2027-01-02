@@ -53,6 +53,7 @@ class OverlayService : Service() {
         const val KEY_UNITS_PER_WIDTH = "units_per_width"
         const val KEY_AUTO_WIND_K = "auto_wind_k"
         const val KEY_AUTO_WIND = "auto_wind_enabled"
+        const val KEY_SELF_NICKNAME = "self_nickname"
         private const val CHANNEL_ID = "tank_overlay_channel"
         private const val NOTIF_ID = 1001
 
@@ -104,6 +105,7 @@ class OverlayService : Service() {
     private var unitsPerScreenWidth = 100.0
     private var autoWindK = 0.016
     private var autoWind = true
+    private var selfNickname = "你这瓜保熟吗"
 
     private var screenW = 1080
     private var screenH = 2400
@@ -117,6 +119,13 @@ class OverlayService : Service() {
     private var lastChainW = 0
     private var lastChainH = 0
     private var lastChainAt = 0L
+    private var cancelAimConfirmed = false
+    private var lastCancelConfirmAt = 0L
+    private var selfPosX = -1f
+    private var selfPosY = -1f
+    private var selfPosW = 0
+    private var selfPosH = 0
+    private var lastSelfFoundAt = 0L
     private var lastGlyphDir = 0
     private var pendingWind: Double? = null
     private var windAutoText = ""
@@ -217,12 +226,27 @@ class OverlayService : Service() {
                 projection,
                 onFrame = { onFrameResult(it) },
                 onWindText = { text, dir -> onWindText(text, dir) },
+                onCancelAimText = { ok ->
+                    val now = SystemClock.uptimeMillis()
+                    if (ok) {
+                        cancelAimConfirmed = true
+                        lastCancelConfirmAt = now
+                    } else if (now - lastCancelConfirmAt > 600) {
+                        cancelAimConfirmed = false
+                        lastChain = null
+                    }
+                },
+                onSelfNameFound = { cx, cy, fw, fh ->
+                    selfPosX = cx; selfPosY = cy; selfPosW = fw; selfPosH = fh
+                    lastSelfFoundAt = SystemClock.uptimeMillis()
+                },
                 onStopped = {
                     stopCapture()
                     toast("屏幕识别已停止（录屏被系统或用户关闭）")
                 }
             )
             mgr.ocrEnabled = autoWind
+            mgr.selfNickname = selfNickname
             mgr.start(screenW, screenH, densityDpi)
             capture = mgr
             isCapturing = true
@@ -257,33 +281,37 @@ class OverlayService : Service() {
 
         val now = SystemClock.uptimeMillis()
         lastResult = r
-        r.chain?.let { next ->
-            val prev = lastChain
-            lastChain = if (prev != null && r.width == lastChainW && r.height == lastChainH &&
-                kotlin.math.hypot((next.near.x - prev.near.x).toDouble(), (next.near.y - prev.near.y).toDouble()) < 90.0
-            ) {
-                // Smooth EMA damping keeps the extended curve steady while dragging
-                val alpha = 0.35
-                val sa = prev.a + alpha * (next.a - prev.a)
-                val sb = prev.b + alpha * (next.b - prev.b)
-                val sc = prev.c + alpha * (next.c - prev.c)
-                val sNear = FrameAnalyzer.Pt(
-                    (prev.near.x + alpha * (next.near.x - prev.near.x)).toFloat(),
-                    (prev.near.y + alpha * (next.near.y - prev.near.y)).toFloat()
-                )
-                val sFar = FrameAnalyzer.Pt(
-                    (prev.far.x + alpha * (next.far.x - prev.far.x)).toFloat(),
-                    (prev.far.y + alpha * (next.far.y - prev.far.y)).toFloat()
-                )
-                val sDx = prev.dxStep + alpha * (next.dxStep - prev.dxStep)
-                FrameAnalyzer.Chain(sa, sb, sc, next.dots, sNear, sFar, sDx)
-            } else {
-                next
+        // Only accept trajectories when "取消瞄准" text is actually confirmed (blocks brown clouds & explosions!)
+        val aimingTrue = r.dim && cancelAimConfirmed
+        if (aimingTrue) {
+            r.chain?.let { next ->
+                val prev = lastChain
+                lastChain = if (prev != null && r.width == lastChainW && r.height == lastChainH &&
+                    kotlin.math.hypot((next.near.x - prev.near.x).toDouble(), (next.near.y - prev.near.y).toDouble()) < 90.0
+                ) {
+                    val alpha = 0.35
+                    val sa = prev.a + alpha * (next.a - prev.a)
+                    val sb = prev.b + alpha * (next.b - prev.b)
+                    val sc = prev.c + alpha * (next.c - prev.c)
+                    val sNear = FrameAnalyzer.Pt(
+                        (prev.near.x + alpha * (next.near.x - prev.near.x)).toFloat(),
+                        (prev.near.y + alpha * (next.near.y - prev.near.y)).toFloat()
+                    )
+                    val sFar = FrameAnalyzer.Pt(
+                        (prev.far.x + alpha * (next.far.x - prev.far.x)).toFloat(),
+                        (prev.far.y + alpha * (next.far.y - prev.far.y)).toFloat()
+                    )
+                    val sDx = prev.dxStep + alpha * (next.dxStep - prev.dxStep)
+                    FrameAnalyzer.Chain(sa, sb, sc, next.dots, sNear, sFar, sDx)
+                } else {
+                    next
+                }
+                lastChainW = r.width; lastChainH = r.height; lastChainAt = now
             }
-            lastChainW = r.width; lastChainH = r.height; lastChainAt = now
+            if (r.chain == null && now - lastChainAt > 480) lastChain = null
+        } else {
+            lastChain = null
         }
-        // Hold briefly while still aiming so a single missed frame never blinks; clear instantly on exit
-        if (!r.dim || (r.chain == null && now - lastChainAt > 480)) lastChain = null
         if (!r.dim && r.windDir != 0) {
             if (lastGlyphDir != 0 && lastGlyphDir != r.windDir && abs(windScreen) >= 0.05) {
                 windScreen = -windScreen
@@ -369,6 +397,7 @@ class OverlayService : Service() {
         unitsPerScreenWidth = prefs.getFloat(KEY_UNITS_PER_WIDTH, 100f).toDouble()
         autoWindK = prefs.getFloat(KEY_AUTO_WIND_K, 0.016f).toDouble()
         autoWind = prefs.getBoolean(KEY_AUTO_WIND, true)
+        selfNickname = prefs.getString(KEY_SELF_NICKNAME, "你这瓜保熟吗") ?: "你这瓜保熟吗"
     }
 
     private fun savePref(block: (android.content.SharedPreferences.Editor) -> Unit) {
@@ -825,12 +854,18 @@ class OverlayService : Service() {
             canvasView.autoDots = null
         }
 
+        val selfFresh = selfPosX >= 0f && selfPosW > 0 && (SystemClock.uptimeMillis() - lastSelfFoundAt < 4000L)
+        canvasView.selfMarker = if (selfFresh) {
+            floatArrayOf(selfPosX * screenW / selfPosW - offX, selfPosY * screenH / selfPosH - offY)
+        } else null
+
         if (mode == MODE_AUTO) {
             canvasView.showManual = false
             canvasView.autoLabel = null
             val relTag = if (windRelationText.isNotEmpty()) "($windRelationText)" else ""
+            val meTag = if (selfFresh) " · 我✔" else ""
             val dotState = lastChain?.let { " · 线${it.dots.size}" } ?: ""
-            headerTitle.text = "自动 · 风$windDirText$relTag$dotState"
+            headerTitle.text = "自动 · 风$windDirText$relTag$meTag$dotState"
             canvasView.invalidate()
             return
         }
